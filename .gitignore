@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.secrets/
+data/raw/public/*
+!data/raw/public/.gitkeep
+data/raw/tenants/*
+!data/raw/tenants/.gitkeep
+data/cache/
+reports/
+*.egg-info/
