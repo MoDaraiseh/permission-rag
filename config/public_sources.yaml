@@ -1,0 +1,19 @@
+# Maps files you drop into data/raw/public/ to law metadata.
+# `match` is a case-insensitive substring of the filename.
+# Unmatched files are still ingested, titled from their filename.
+laws:
+  - match: labor
+    title: Labor Law
+    source: https://laws.boe.gov.sa
+  - match: companies
+    title: Companies Law
+    source: https://laws.boe.gov.sa
+  - match: personal data
+    title: Personal Data Protection Law
+    source: https://laws.boe.gov.sa
+  - match: pdpl
+    title: Personal Data Protection Law
+    source: https://laws.boe.gov.sa
+  - match: data protection
+    title: Personal Data Protection Law
+    source: https://laws.boe.gov.sa

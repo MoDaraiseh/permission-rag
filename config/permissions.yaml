@@ -1,0 +1,17 @@
+# Single source of truth for who may read what.
+# Bump `permissions_version` whenever this matrix changes, then run
+#   python -m app.ingest.cli reapply-permissions
+# The version is stored on every chunk and will be part of the M3 cache key.
+permissions_version: 1
+
+roles: [employee, hr, legal, finance, admin]
+
+# doc_type -> roles allowed to read it.
+# Public docs (tenant_id = "public") are readable by every role of every tenant.
+# Private docs are additionally restricted to their own tenant.
+doc_types:
+  law: [employee, hr, legal, finance, admin]
+  contract: [legal, finance, admin]
+  hr_policy: [employee, hr, legal, finance, admin]
+  finance_memo: [finance, admin]
+  board_minutes: [admin, legal]

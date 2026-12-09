@@ -1,0 +1,22 @@
+# Fictional client companies. None of these are real organisations.
+tenants:
+  - tenant_id: tenant_alpha
+    name: Alpha Dunes Logistics (fictional)
+    industry: freight forwarding and warehousing
+    city: Riyadh
+    headcount: 420
+  - tenant_id: tenant_beta
+    name: Beta Oasis Clinics (fictional)
+    industry: outpatient healthcare
+    city: Jeddah
+    headcount: 260
+  - tenant_id: tenant_gamma
+    name: Gamma Palm Retail (fictional)
+    industry: consumer electronics retail
+    city: Dammam
+    headcount: 780
+
+# CUAD contracts assigned to each tenant (deterministic, seeded split).
+cuad:
+  contracts_per_tenant: 15
+  seed: 20261209

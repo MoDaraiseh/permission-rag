@@ -1,0 +1,7 @@
+# Needed only for the real BAAI/bge-m3 embedder (EMBEDDER=bge-m3).
+# Tests and offline demos run with EMBEDDER=hash and do not need these.
+# For a smaller CPU-only torch: pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+-r requirements.txt
+torch==2.15.0
+sentence-transformers==6.3.0
+transformers==5.27.0
