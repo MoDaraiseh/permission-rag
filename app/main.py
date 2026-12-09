@@ -1,11 +1,113 @@
-"""FastAPI entrypoint."""
+"""FastAPI entrypoint.
+
+Identity comes only from the bearer API key, resolved inside Postgres. The
+request body cannot carry tenant_id or role (extra fields are rejected), and
+headers such as X-Tenant-Id are ignored.
+"""
 from __future__ import annotations
 
-from fastapi import FastAPI
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated
 
-app = FastAPI(title="permission-rag", version="0.1.0")
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pgvector.psycopg import register_vector
+from psycopg_pool import ConnectionPool
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.config import get_settings
+from app.ingest.embedders import get_embedder
+from app.retrieval.retriever import AuthenticationError, IntegrityViolation, Retriever
+
+log = logging.getLogger("permission_rag")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    s = get_settings()
+    pool = ConnectionPool(s.dsn("app"), min_size=1, max_size=10, configure=register_vector, open=True)
+    app.state.retriever = Retriever(pool, get_embedder(s.embedder))
+    try:
+        yield
+    finally:
+        pool.close()
+
+
+app = FastAPI(title="permission-rag", version="0.1.0", lifespan=lifespan)
+bearer = HTTPBearer(auto_error=False)
+
+
+def api_key(creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> str:
+    if creds is None or not creds.credentials:
+        raise HTTPException(401, "missing bearer API key", headers={"WWW-Authenticate": "Bearer"})
+    return creds.credentials
+
+
+class RetrieveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # no tenant_id / role smuggling via the body
+
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=8, ge=1, le=50)
+    doc_types: list[str] | None = Field(default=None, max_length=10)
+
+
+class PrincipalOut(BaseModel):
+    user_id: str
+    tenant_id: str
+    role: str
+
+
+class ChunkOut(BaseModel):
+    chunk_id: str
+    doc_id: str
+    tenant_id: str
+    source: str
+    doc_type: str
+    synthetic: bool
+    article_no: str | None
+    section_ref: str | None
+    score: float
+    content: str
+    title: str | None = None
+
+
+class RetrieveResponse(BaseModel):
+    request_id: str
+    principal: PrincipalOut
+    chunks: list[ChunkOut]
 
 
 @app.get("/healthz")
 def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/v1/me", response_model=PrincipalOut)
+def me(request: Request, key: Annotated[str, Depends(api_key)]) -> PrincipalOut:
+    try:
+        p = request.app.state.retriever.whoami(key)
+    except AuthenticationError:
+        raise HTTPException(401, "invalid API key", headers={"WWW-Authenticate": "Bearer"}) from None
+    return PrincipalOut(user_id=p.user_id, tenant_id=p.tenant_id, role=p.role)
+
+
+@app.post("/v1/retrieve", response_model=RetrieveResponse)
+def retrieve(body: RetrieveRequest, request: Request, key: Annotated[str, Depends(api_key)]) -> RetrieveResponse:
+    try:
+        result = request.app.state.retriever.retrieve(key, body.query, body.top_k, body.doc_types)
+    except AuthenticationError:
+        raise HTTPException(401, "invalid API key", headers={"WWW-Authenticate": "Bearer"}) from None
+    except IntegrityViolation:
+        log.critical("retrieval integrity violation; request aborted")
+        raise HTTPException(500, "retrieval integrity check failed; no results returned") from None
+    p = result.principal
+    return RetrieveResponse(
+        request_id=str(result.request_id),
+        principal=PrincipalOut(user_id=p.user_id, tenant_id=p.tenant_id, role=p.role),
+        chunks=[ChunkOut(chunk_id=c.chunk_id, doc_id=c.doc_id, tenant_id=c.tenant_id, source=c.source,
+                         doc_type=c.doc_type, synthetic=c.synthetic, article_no=c.article_no,
+                         section_ref=c.section_ref, score=c.score, content=c.content,
+                         title=(c.metadata or {}).get("title"))
+                for c in result.chunks],
+    )

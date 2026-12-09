@@ -15,6 +15,9 @@
 --      rag_app cannot read or write that table, so it cannot mint a principal
 --      by setting GUCs: it would need another live request's random token.
 --   3. No token / unknown token / expired token => principal is NULL => 0 rows.
+--   The token is returned to the API process (never to the HTTP client) so it
+--   can re-enter the same principal in a later transaction of the SAME request
+--   (e.g. to audit a failed search after a rollback). It expires in 5 minutes.
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
@@ -156,7 +159,7 @@ CREATE TABLE auth.request_context (
 );
 
 CREATE FUNCTION auth.begin_request(p_api_key text)
-RETURNS TABLE (request_id uuid, user_id text, tenant_id text, role text)
+RETURNS TABLE (token uuid, request_id uuid, user_id text, tenant_id text, role text)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -176,7 +179,7 @@ BEGIN
     -- is_local = true: the token disappears at COMMIT/ROLLBACK, so a pooled
     -- connection never carries one request's identity into the next.
     PERFORM set_config('app.request_token', tok::text, true);
-    RETURN QUERY SELECT rid, u.user_id, u.tenant_id, u.role;
+    RETURN QUERY SELECT tok, rid, u.user_id, u.tenant_id, u.role;
 END $$;
 
 -- Current principal, or NULL. Malformed tokens yield NULL (fail closed).
