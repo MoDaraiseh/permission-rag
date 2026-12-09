@@ -141,6 +141,9 @@ curl -s localhost:8000/v1/retrieve -H "Authorization: Bearer $KEY" \
      -H 'content-type: application/json' -d '{"query":"termination for convenience notice period","top_k":5}'
 ```
 
+The first bge-m3 run downloads about 2.3 GB from Hugging Face. If that stalls behind a corporate proxy,
+`HF_HUB_DISABLE_XET=1` switches to plain HTTPS downloads.
+
 `EMBEDDER=hash` runs everything without the 2 GB model, using deterministic feature hashing. A corpus
 is only ever searched with the embedder it was ingested with (`embedding_model` column).
 
