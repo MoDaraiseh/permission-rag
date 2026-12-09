@@ -50,7 +50,8 @@ def split_text(text: str, max_chars: int = MAX_CHARS, overlap: int = OVERLAP) ->
             tail = cur[-overlap:] if overlap else ""
             # Start the overlap tail on a word boundary.
             tail = tail[tail.find(" ") + 1:] if " " in tail else tail
-            cur = f"{tail}\n{u}" if tail else u
+            # Never let the overlap push a chunk over the limit.
+            cur = f"{tail}\n{u}" if tail and len(tail) + 1 + len(u) <= max_chars else u
         else:
             cur = f"{cur}\n{u}" if cur else u
     if cur:
