@@ -28,7 +28,7 @@ A post-query integrity check aborts the request if either layer ever lets a row 
 
 **Contents:** [Architecture](#architecture) ·
 [Quick start](#quick-start) · [Full pipeline](#full-pipeline) · [Leakage tests](#leakage-tests) ·
-[Threat model](#threat-model) · [Roadmap](#roadmap) · [Data provenance](#data-provenance)
+[Threat model](#threat-model) · [Roadmap](#roadmap) · [Data provenance](#data-provenance) · [License](#license)
 
 ---
 
