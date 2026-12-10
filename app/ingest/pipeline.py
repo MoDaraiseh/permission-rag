@@ -2,7 +2,8 @@
 
 Permission attributes are decided HERE, from config/permissions.yaml and the
 directory a file lives in, never from the file's own content or manifest:
-  * data/raw/public/**            -> tenant_id = "public", doc_type = "law"
+  * data/raw/public/**            -> tenant_id = "public", doc_type = "law"; language detected
+                                     from the text, law_id from config/public_sources.yaml
   * data/raw/tenants/<tenant>/**  -> tenant_id = <tenant> (directory name)
   * allowed_roles                 -> matrix.allowed_roles(doc_type)
 """
@@ -18,6 +19,7 @@ import psycopg
 import yaml
 from pgvector.psycopg import register_vector
 
+from app.ingest.arabic import detect_lang
 from app.ingest.chunkers import Chunk, chunk_contract, chunk_law, chunk_markdown, split_text
 from app.ingest.embedders import Embedder
 from app.ingest.parsers import SUPPORTED_SUFFIXES, parse_file
@@ -35,24 +37,42 @@ class SourceDoc:
     source: str
     synthetic: bool
     metadata: dict = field(default_factory=dict)
+    lang: str = "en"
+    slug: str | None = None  # overrides the filename-derived slug (laws: "<law_id>-<lang>")
 
     @property
     def doc_id(self) -> str:
-        slug = re.sub(r"[^a-z0-9]+", "-", self.path.stem.lower()).strip("-")[:80]
+        slug = self.slug or re.sub(r"[^a-z0-9]+", "-", self.path.stem.lower()).strip("-")[:80]
+        if not slug:  # e.g. an Arabic-only filename
+            slug = "doc-" + hashlib.sha256(self.path.name.encode()).hexdigest()[:10]
         return f"{self.tenant_id}:{self.doc_type}:{slug}"
 
 
 # ----------------------------------------------------------------- discovery
+def _matches(entry: dict) -> list[str]:
+    m = entry["match"]
+    return [m] if isinstance(m, str) else list(m)
+
+
 def discover_public(public_dir: Path, sources_file: Path) -> list[SourceDoc]:
     mapping = yaml.safe_load(sources_file.read_text())["laws"] if sources_file.exists() else []
     docs = []
     for path in sorted(p for p in public_dir.rglob("*") if p.suffix.lower() in SUPPORTED_SUFFIXES):
         name = path.name.lower().replace("_", " ").replace("-", " ")
-        hit = next((m for m in mapping if m["match"].lower() in name), None)
-        title = hit["title"] if hit else path.stem.replace("_", " ").replace("-", " ").title()
-        docs.append(SourceDoc(path, PUBLIC_TENANT, "law", title,
-                              hit["source"] if hit else "laws.boe.gov.sa", synthetic=False,
-                              metadata={"file": path.name, "jurisdiction": "SA", "publisher": "Bureau of Experts"}))
+        hit = next((m for m in mapping if any(k.lower() in name for k in _matches(m))), None)
+        lang = detect_lang(parse_file(path), min_share=0.5)
+        stem = path.stem.replace("_", " ").replace("-", " ")
+        if hit:
+            title = hit.get("title_ar", hit["title"]) if lang == "ar" else hit["title"]
+        else:
+            title = stem if lang == "ar" else stem.title()
+        law_id = hit.get("law_id") if hit else None
+        meta = {"file": path.name, "jurisdiction": "SA", "publisher": "Bureau of Experts", "lang": lang}
+        if law_id:
+            meta["law_id"] = law_id
+        docs.append(SourceDoc(path, PUBLIC_TENANT, "law", title, hit["source"] if hit else "laws.boe.gov.sa",
+                              synthetic=False, metadata=meta, lang=lang,
+                              slug=f"{law_id}-{lang}" if law_id else None))
     return docs
 
 
@@ -75,7 +95,7 @@ def discover_tenants(tenants_dir: Path) -> list[SourceDoc]:
 # ----------------------------------------------------------------- chunking
 def chunk_document(doc: SourceDoc, text: str) -> list[Chunk]:
     if doc.doc_type == "law":
-        return chunk_law(text, doc.title)
+        return chunk_law(text, doc.title, lang=doc.lang)
     if doc.doc_type == "contract":
         return chunk_contract(text, doc.title)
     if doc.path.suffix.lower() == ".md":
@@ -92,18 +112,20 @@ def store_document(conn: psycopg.Connection, doc: SourceDoc, text: str, chunks: 
         cur.execute("DELETE FROM documents WHERE doc_id = %s", (doc.doc_id,))
         cur.execute(
             "INSERT INTO documents (doc_id, tenant_id, doc_type, allowed_roles, source, title, synthetic, "
-            "permissions_version, metadata) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "lang, permissions_version, metadata) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (doc.doc_id, doc.tenant_id, doc.doc_type, allowed, doc.source, doc.title, doc.synthetic,
-             matrix.version, json.dumps(meta)),
+             doc.lang, matrix.version, json.dumps(meta)),
         )
         cur.executemany(
             "INSERT INTO chunks (chunk_id, doc_id, tenant_id, allowed_roles, source, doc_type, synthetic, "
-            "chunk_index, article_no, section_ref, content, embedding, embedding_model, permissions_version, "
-            "metadata) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "chunk_index, article_no, section_ref, lang, content, embedding, embedding_model, "
+            "permissions_version, metadata) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             [
                 (f"{doc.doc_id}#{i:04d}", doc.doc_id, doc.tenant_id, allowed, doc.source, doc.doc_type,
-                 doc.synthetic, i, c.article_no, c.section_ref, c.text, vectors[i], embedder.name,
-                 matrix.version, json.dumps({**c.metadata, "title": doc.title}))
+                 doc.synthetic, i, c.article_no, c.section_ref, doc.lang, c.text, vectors[i], embedder.name,
+                 matrix.version, json.dumps({**c.metadata, "title": doc.title,
+                                             **({"law_id": doc.metadata["law_id"]}
+                                                if "law_id" in doc.metadata else {})}))
                 for i, c in enumerate(chunks)
             ],
         )

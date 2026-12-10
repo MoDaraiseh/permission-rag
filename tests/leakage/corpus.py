@@ -57,6 +57,7 @@ def build_fixture_corpus(root: Path, tenants: list[Tenant]) -> tuple[Path, Path]
         shutil.rmtree(root)
     public.mkdir(parents=True)
     shutil.copy(FIXTURES / "public" / "fixture_labor_law.html", public / "fixture_labor_law.html")
+    shutil.copy(FIXTURES / "public" / "fixture_labor_law_ar.html", public / "fixture_labor_law_ar.html")
     make_pdf([
         "Fixture Personal Data Protection Law (TEST FIXTURE - invented text, not the real law)",
         "Chapter One: General Provisions",

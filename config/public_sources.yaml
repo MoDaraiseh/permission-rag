@@ -1,19 +1,26 @@
 # Maps files you drop into data/raw/public/ to law metadata.
-# `match` is a case-insensitive substring of the filename.
+#
+# Save each law in Arabic (the authoritative text) and/or in English. The language
+# of each file is detected from its text. Both versions of a law share a `law_id`,
+# and their chunks share article numbers, so an Arabic article and its English
+# translation can be found and cited together.
+#
+# `match`: case-insensitive substrings of the filename (Arabic or English).
 # Unmatched files are still ingested, titled from their filename.
+# Two files may not map to the same law AND language.
 laws:
-  - match: labor
+  - law_id: labor-law
     title: Labor Law
+    title_ar: نظام العمل
+    match: [labor, labour, نظام العمل]
     source: https://laws.boe.gov.sa
-  - match: companies
+  - law_id: companies-law
     title: Companies Law
+    title_ar: نظام الشركات
+    match: [companies, نظام الشركات]
     source: https://laws.boe.gov.sa
-  - match: personal data
+  - law_id: personal-data-protection-law
     title: Personal Data Protection Law
-    source: https://laws.boe.gov.sa
-  - match: pdpl
-    title: Personal Data Protection Law
-    source: https://laws.boe.gov.sa
-  - match: data protection
-    title: Personal Data Protection Law
+    title_ar: نظام حماية البيانات الشخصية
+    match: [personal data, pdpl, data protection, حماية البيانات]
     source: https://laws.boe.gov.sa
