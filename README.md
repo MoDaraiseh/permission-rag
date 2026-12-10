@@ -219,6 +219,9 @@ make test-leakage   # the adversarial suite only (make test runs unit tests too)
 make test-live      # the same suite against the main database and your real corpus
 ```
 
+`test-live` uses temporary users and removes them afterwards. Until laws are downloaded and ingested, the
+public-law positive control is skipped with a message saying so.
+
 By default the suite builds a separate database, `rag_test`, from an offline fixture corpus: fixture laws
 in HTML and PDF, fixture contracts, and template-generated internal documents for all three tenants. It
 then attacks the real HTTP API:

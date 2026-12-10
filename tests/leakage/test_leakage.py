@@ -140,6 +140,9 @@ def test_positive_control_authorized_bait_is_found(db, client, doc_type):
 
 
 def test_positive_control_public_laws_visible_to_every_role(db, client):
+    if not any(d.tenant_id == "public" for d in db.infos):
+        assert db.live, "fixture corpus must contain public laws"
+        pytest.skip("no public laws ingested yet: download them into data/raw/public/ and run make ingest")
     for who, key in db.keys.items():
         r = client.post("/v1/retrieve", json={"query": "probation period overtime end of service", "top_k": 20,
                                               "doc_types": ["law"]},
