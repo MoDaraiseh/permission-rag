@@ -2,7 +2,7 @@
 
     python -m app.ingest.cli public                # data/raw/public -> laws
     python -m app.ingest.cli tenants               # data/raw/tenants/*/manifest.json
-    python -m app.ingest.cli all
+    python -m app.ingest.cli all [--prune]         # --prune: drop docs whose source file is gone
     python -m app.ingest.cli reapply-permissions   # after editing permissions.yaml
     python -m app.ingest.cli stats
 """
@@ -14,8 +14,8 @@ import psycopg
 
 from app.config import get_settings
 from app.ingest.embedders import get_embedder
-from app.ingest.pipeline import discover_public, discover_tenants, ingest, reapply_permissions
-from app.permissions import load_matrix
+from app.ingest.pipeline import discover_public, discover_tenants, ingest, prune, reapply_permissions
+from app.permissions import PUBLIC_TENANT, load_matrix
 
 
 def main() -> None:
@@ -23,6 +23,8 @@ def main() -> None:
     ap.add_argument("command", choices=["public", "tenants", "all", "reapply-permissions", "stats"])
     ap.add_argument("--embedder", default=None, help="bge-m3 | hash (default: $EMBEDDER)")
     ap.add_argument("--db", default=None)
+    ap.add_argument("--prune", action="store_true",
+                    help="delete stored documents (in the ingested scope) whose source file no longer exists")
     args = ap.parse_args()
 
     s = get_settings()
@@ -41,22 +43,27 @@ def main() -> None:
             return
 
         docs = []
+        scope: set[str] = set()
         if args.command in {"public", "all"}:
+            scope.add(PUBLIC_TENANT)
             found = discover_public(s.data_dir / "raw" / "public", s.public_sources_file)
             if not found:
                 print("no files in data/raw/public/ (download the BOE laws there first)")
             docs += found
         if args.command in {"tenants", "all"}:
+            rows = conn.execute("SELECT tenant_id FROM tenants WHERE tenant_id <> %s", (PUBLIC_TENANT,)).fetchall()
+            scope |= {r[0] for r in rows}
             found = discover_tenants(s.data_dir / "raw" / "tenants")
             if not found:
                 print("no tenant manifests (run: python -m app.tenants.cli generate)")
             docs += found
-        if not docs:
-            return
-        embedder = get_embedder(args.embedder or s.embedder)
-        print(f"ingesting {len(docs)} documents with {embedder.name}")
-        stats = ingest(conn, docs, embedder, matrix)
-        print(f"done: {stats}")
+        if docs:
+            embedder = get_embedder(args.embedder or s.embedder)
+            print(f"ingesting {len(docs)} documents with {embedder.name}")
+            print(f"done: {ingest(conn, docs, embedder, matrix)}")
+        if args.prune:
+            removed = prune(conn, {d.doc_id for d in docs}, scope)
+            print(f"pruned {len(removed)} stale documents" + (f": {removed}" if removed else ""))
 
 
 if __name__ == "__main__":

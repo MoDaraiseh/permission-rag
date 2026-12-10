@@ -7,8 +7,8 @@ import yaml
 
 from app.ingest.pipeline import discover_tenants
 from app.permissions import Principal, is_authorized, load_matrix
-from app.tenants.cuad import assign, contract_title
-from app.tenants.synthetic import DOC_SPECS, Tenant, TemplateGenerator, canary_for, render_document
+from app.tenants.cuad import assign, contract_title, safe_name
+from app.tenants.synthetic import DOC_SPECS, TemplateGenerator, Tenant, canary_for, render_document
 
 
 def test_matrix_matches_agreed_policy():
@@ -83,3 +83,20 @@ def test_manifest_cannot_escape_tenant_dir(tmp_path):
         {"file": "../x.txt", "doc_type": "contract", "title": "t", "source": "s", "synthetic": True}]}))
     with pytest.raises(ValueError):
         discover_tenants(tmp_path)
+
+
+def test_safe_name_keeps_extension_for_long_names():
+    long_name = "CUAD_v1/full_contract_txt/Part_I/" + "A" * 300 + " AGREEMENT.txt"
+    name = safe_name(long_name)
+    assert name.endswith(".txt") and len(name) < 140
+    assert safe_name(long_name) != safe_name(long_name.replace("AGREEMENT", "CONTRACT"))
+
+
+def test_duplicate_doc_ids_are_rejected(tmp_path):
+    from app.ingest.embedders import HashEmbedder
+    from app.ingest.pipeline import SourceDoc, ingest
+
+    a = SourceDoc(tmp_path / "labor_law.pdf", "public", "law", "L", "s", False)
+    b = SourceDoc(tmp_path / "labor_law.html", "public", "law", "L", "s", False)
+    with pytest.raises(ValueError, match="same doc_id"):
+        ingest(conn=None, docs=[a, b], embedder=HashEmbedder(), matrix=load_matrix())

@@ -14,6 +14,7 @@ import hashlib
 import math
 import re
 from functools import lru_cache
+from itertools import pairwise
 from typing import Protocol
 
 import numpy as np
@@ -59,7 +60,7 @@ class HashEmbedder:
 
     def _vec(self, text: str) -> np.ndarray:
         toks = [t.lower() for t in _TOKEN.findall(text)]
-        feats = toks + [f"{a}_{b}" for a, b in zip(toks, toks[1:])]
+        feats = toks + [f"{a}_{b}" for a, b in pairwise(toks)]
         v = np.zeros(self.dim, dtype=np.float32)
         counts: dict[str, int] = {}
         for f in feats:

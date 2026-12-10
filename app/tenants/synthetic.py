@@ -92,7 +92,6 @@ class ClaudeGenerator:
     def __init__(self, model: str) -> None:
         import anthropic  # imported lazily so the template path needs no SDK setup
 
-        self._anthropic = anthropic
         self._client = anthropic.Anthropic()  # resolves ANTHROPIC_API_KEY / `ant auth login`
         self.model = model
         self.name = f"claude:{model}"
@@ -180,7 +179,8 @@ End-of-service awards are calculated by payroll in line with the Labor Law and p
         margin = rng.randrange(8, 31)
         cash = int(rev * rng.uniform(0.08, 0.25))
         cut = rng.randrange(5, 16)
-        return f"""**From:** {person()}, CFO  **To:** CEO and Board  **Classification:** CONFIDENTIAL - finance and board only
+        return f"""**From:** {person()}, CFO  **To:** CEO and Board
+**Classification:** CONFIDENTIAL - finance and board only
 
 ## 1. Quarterly results
 Q3 2026 revenue was SAR {rev:,} with an EBITDA margin of {margin}%. The {t.industry} segment drove most of the

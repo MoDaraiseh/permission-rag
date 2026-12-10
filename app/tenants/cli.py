@@ -2,7 +2,8 @@
 
     python -m app.tenants.cli generate                    # CUAD split + synthetic docs
     python -m app.tenants.cli generate --provider claude  # force the Claude API generator
-    python -m app.tenants.cli generate --skip-cuad        # synthetic docs only (offline)
+    python -m app.tenants.cli generate --skip-cuad        # synthetic docs only (offline), keeps contracts
+    python -m app.tenants.cli generate --regenerate       # rewrite synthetic docs that already exist
     python -m app.tenants.cli seed-users                  # one user per tenant x role
 
 `--provider auto` (default) uses Claude when ANTHROPIC_API_KEY is set, else the template.
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -21,8 +23,15 @@ import yaml
 from app.config import ROOT, get_settings
 from app.permissions import load_matrix
 from app.tenants import cuad
-from app.tenants.synthetic import (DOC_SPECS, ClaudeGenerator, Generator, Tenant, TemplateGenerator,
-                                   canary_for, render_document)
+from app.tenants.synthetic import (
+    DOC_SPECS,
+    ClaudeGenerator,
+    Generator,
+    TemplateGenerator,
+    Tenant,
+    canary_for,
+    render_document,
+)
 
 SECRETS_FILE = ROOT / ".secrets" / "dev_api_keys.json"
 
@@ -40,25 +49,45 @@ def pick_generator(provider: str) -> Generator:
     return ClaudeGenerator(get_settings().claude_model)
 
 
-def generate_synthetic(tenant: Tenant, tenant_dir: Path, gen: Generator, seed: int) -> list[dict]:
+_GENERATOR_RE = re.compile(r"\| Generator: (?P<gen>[^|]+?) \|")
+
+
+def generate_synthetic(tenant: Tenant, tenant_dir: Path, gen: Generator, seed: int,
+                       regenerate: bool) -> list[dict]:
+    """Write the three internal docs. Existing files are kept unless `regenerate`
+    (so re-running never re-bills the Claude API by accident)."""
     out_dir = tenant_dir / "internal"
     out_dir.mkdir(parents=True, exist_ok=True)
     entries = []
     for doc_type, spec in DOC_SPECS.items():
         canary = canary_for(tenant.tenant_id, doc_type, seed)
-        body = gen.generate(tenant, doc_type, seed)
         path = out_dir / f"{doc_type}.md"
-        path.write_text(render_document(tenant, doc_type, body, canary, gen.name), encoding="utf-8")
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        if existing and not regenerate and canary in existing:
+            m = _GENERATOR_RE.search(existing)
+            gen_name = m.group("gen").strip() if m else "unknown"
+            print(f"  {tenant.tenant_id}/{doc_type}: kept existing ({gen_name})")
+        else:
+            body = gen.generate(tenant, doc_type, seed)
+            path.write_text(render_document(tenant, doc_type, body, canary, gen.name), encoding="utf-8")
+            gen_name = gen.name
+            print(f"  {tenant.tenant_id}/{doc_type}: {gen_name}")
         entries.append({
             "file": f"internal/{path.name}",
             "doc_type": doc_type,
             "title": f"{spec['title']} - {tenant.name}",
             "source": f"synthetic://{tenant.tenant_id}/{doc_type}",
             "synthetic": True,
-            "metadata": {"generator": gen.name, "canary": canary},
+            "metadata": {"generator": gen_name, "canary": canary},
         })
-        print(f"  {tenant.tenant_id}/{doc_type}: {gen.name}")
     return entries
+
+
+def _existing_contracts(tenant_dir: Path) -> list[dict]:
+    manifest = tenant_dir / "manifest.json"
+    if not manifest.exists():
+        return []
+    return [d for d in json.loads(manifest.read_text())["documents"] if d["doc_type"] == "contract"]
 
 
 def cmd_generate(args: argparse.Namespace) -> None:
@@ -78,10 +107,11 @@ def cmd_generate(args: argparse.Namespace) -> None:
     for t in tenants:
         tdir = base / t.tenant_id
         tdir.mkdir(parents=True, exist_ok=True)
-        docs = []
         if assignment:
-            docs += cuad.fetch_for_tenant(tdir, assignment[t.tenant_id], s.data_dir / "cache" / "hf")
-        docs += generate_synthetic(t, tdir, gen, seed)
+            docs = cuad.fetch_for_tenant(tdir, assignment[t.tenant_id], s.data_dir / "cache" / "hf")
+        else:
+            docs = _existing_contracts(tdir)  # --skip-cuad keeps contracts from the previous run
+        docs += generate_synthetic(t, tdir, gen, seed, args.regenerate)
         (tdir / "manifest.json").write_text(json.dumps({"tenant_id": t.tenant_id, "documents": docs}, indent=2))
         print(f"{t.tenant_id}: {len(docs)} documents -> {tdir / 'manifest.json'}")
 
@@ -117,6 +147,7 @@ def main() -> None:
     g.add_argument("--provider", choices=["auto", "claude", "template"], default="auto")
     g.add_argument("--skip-cuad", action="store_true")
     g.add_argument("--per-tenant", type=int, default=None)
+    g.add_argument("--regenerate", action="store_true", help="rewrite synthetic docs even if they already exist")
     u = sub.add_parser("seed-users")
     u.add_argument("--db", default=None)
     args = ap.parse_args()

@@ -111,6 +111,11 @@ def store_document(conn: psycopg.Connection, doc: SourceDoc, text: str, chunks: 
 
 def ingest(conn: psycopg.Connection, docs: list[SourceDoc], embedder: Embedder,
            matrix: PermissionMatrix, log=print) -> dict[str, int]:
+    seen: dict[str, Path] = {}
+    for doc in docs:
+        if doc.doc_id in seen:
+            raise ValueError(f"{doc.path} and {seen[doc.doc_id]} map to the same doc_id {doc.doc_id!r}; rename one")
+        seen[doc.doc_id] = doc.path
     register_vector(conn)
     stats = {"documents": 0, "chunks": 0}
     for doc in docs:
@@ -128,6 +133,16 @@ def ingest(conn: psycopg.Connection, docs: list[SourceDoc], embedder: Embedder,
         articles = sum(1 for c in chunks if c.article_no)
         log(f"  {doc.doc_id}: {len(chunks)} chunks" + (f" ({articles} with article numbers)" if articles else ""))
     return stats
+
+
+def prune(conn: psycopg.Connection, keep_doc_ids: set[str], tenant_ids: set[str]) -> list[str]:
+    """Delete documents of `tenant_ids` whose source file is no longer present."""
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("SELECT doc_id FROM documents WHERE tenant_id = ANY(%s)", (sorted(tenant_ids),))
+        stale = sorted(r[0] for r in cur.fetchall() if r[0] not in keep_doc_ids)
+        if stale:
+            cur.execute("DELETE FROM documents WHERE doc_id = ANY(%s)", (stale,))
+    return stale
 
 
 def reapply_permissions(conn: psycopg.Connection, matrix: PermissionMatrix) -> int:

@@ -6,6 +6,7 @@ tenants to give each tenant realistic private contracts; no non-public data is u
 """
 from __future__ import annotations
 
+import hashlib
 import random
 import re
 import shutil
@@ -39,8 +40,14 @@ def contract_title(repo_path: str) -> str:
     return kind.title() if kind.isupper() else kind
 
 
-def safe_name(repo_path: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", Path(repo_path).name)[:150]
+def safe_name(repo_path: str, max_stem: int = 120) -> str:
+    """Filesystem-safe name; long stems are shortened but the extension is always kept."""
+    p = Path(repo_path)
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", p.stem)
+    if len(stem) > max_stem:
+        digest = hashlib.sha256(p.name.encode()).hexdigest()[:8]
+        stem = f"{stem[:max_stem]}_{digest}"
+    return stem + p.suffix
 
 
 def fetch_for_tenant(tenant_dir: Path, repo_paths: list[str], cache_dir: Path) -> list[dict]:
