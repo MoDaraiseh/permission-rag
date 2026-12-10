@@ -2,8 +2,12 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-.env
+.env*
+!.env.example
 .secrets/
+*.pem
+*.key
+secrets*/
 data/raw/public/*
 !data/raw/public/.gitkeep
 data/raw/tenants/*
@@ -11,3 +15,10 @@ data/raw/tenants/*
 data/cache/
 reports/
 *.egg-info/
+
+# model / tool caches
+.cache/
+models/
+hf_cache/
+.ruff_cache/
+.mypy_cache/
