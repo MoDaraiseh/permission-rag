@@ -33,11 +33,18 @@ def assign(contracts: list[str], tenant_ids: list[str], per_tenant: int, seed: i
     return {t: sorted(picked[i * per_tenant:(i + 1) * per_tenant]) for i, t in enumerate(tenant_ids)}
 
 
+_KIND_RE = re.compile(r"agreement|contract|license|licence|amendment|addendum|terms|plan|deed|lease", re.I)
+
+
 def contract_title(repo_path: str) -> str:
-    stem = Path(repo_path).stem
-    kind = re.split(r"[-_]", stem)[-1].strip() or stem
-    kind = re.sub(r"\d+$", "", kind).strip()
-    return kind.title() if kind.isupper() else kind
+    """Readable title from a CUAD filename such as 'ACME_01_02_2003-EX-10.1-Supply Agreement - ACME.txt'."""
+    parts = re.split(r" - |_", Path(repo_path).stem)
+    parts = [re.sub(r"^.*-EX-[^-]*-", "", p, flags=re.I) for p in parts]  # drop 'COMPANY_DATE-EX-n-'
+    kind = next((p for p in reversed(parts) if _KIND_RE.search(p)), "")
+    kind = re.sub(r"\d+$", "", kind).strip(" -.")
+    if not kind:
+        return "Contract"
+    return kind.title() if any(w.isupper() and len(w) > 3 for w in kind.split()) else kind
 
 
 def safe_name(repo_path: str, max_stem: int = 120) -> str:

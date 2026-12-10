@@ -56,6 +56,16 @@ def test_cuad_assignment_is_disjoint_and_deterministic():
 def test_contract_title():
     assert contract_title("CUAD_v1/full_contract_txt/Part_I/ACME_01_02_2003-EX-10.1-DISTRIBUTOR AGREEMENT.txt") \
         == "Distributor Agreement"
+    cases = {
+        "Part_II/VIVINT SOLAR, INC. - NON-COMPETITION AGREEMENT.txt": "Non-Competition Agreement",
+        "FUSIONPHARMACEUTICALSINC_06_05_2020-EX-10.17-Supply Agreement - FUSION.txt": "Supply Agreement",
+        "ScansourceInc_20190822_10-K_EX-10.38_11793958_EX-10.38_Distributor Agreement1.txt": "Distributor Agreement",
+        "FEDERATEDGOVERNMENTINCOMESECURITIESINC_04_28_2020-EX-99.SERV AGREE-SERVICES AGREEMENT.txt":
+            "Services Agreement",
+        "MSCIINC_02_28_2008-EX-10.10-.txt": "Contract",
+    }
+    for path, title in cases.items():
+        assert contract_title(path) == title, path
 
 
 def test_synthetic_docs_have_visible_header_and_canary():
