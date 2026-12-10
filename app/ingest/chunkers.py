@@ -1,6 +1,7 @@
 """Text -> chunks.
 
-* `chunk_law`      splits on article headings and keeps the article number.
+* `chunk_law`      splits on article headings ("Article 12", "المادة الثانية عشرة") and keeps
+                   the article number, as an integer string in both languages.
 * `chunk_contract` splits on numbered sections and keeps the section number.
 * `chunk_markdown` splits on Markdown headings (synthetic internal docs).
 All of them fall back to `split_text` for oversized units.
@@ -9,6 +10,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+
+from app.ingest.arabic import match_key, number_tokens, ordinal_to_int
 
 MAX_CHARS = 1800
 OVERLAP = 200
@@ -36,7 +39,7 @@ def split_text(text: str, max_chars: int = MAX_CHARS, overlap: int = OVERLAP) ->
         if len(para) <= max_chars:
             units.append(para)
             continue
-        for sent in re.split(r"(?<=[.;:!?])\s+", para):
+        for sent in re.split(r"(?<=[.;:!?؛؟])\s+", para):
             while len(sent) > max_chars:
                 units.append(sent[:max_chars])
                 sent = sent[max_chars - overlap:]
@@ -124,32 +127,109 @@ def _article_number(raw: str) -> int | None:
     return int(raw) if raw.isdigit() else words_to_int(raw)
 
 
-def chunk_law(text: str, law_title: str, max_chars: int = MAX_CHARS) -> list[Chunk]:
-    """Split a law into article-level chunks; each chunk keeps its article number.
+# Arabic headings are matched on match_key() lines (alef forms, ta marbuta and
+# Arabic-Indic digits folded), then sliced from the original text.
+_AR_SEP = ":.-–—"
+_AR_DIGITS = re.compile(r"[\(\[]?[ \t]*(\d{1,4})[ \t]*[\)\]]?")
 
-    Headings must be strictly increasing, so a stray "Article 5" line (e.g. a
-    cross-reference after a PDF line wrap) does not start a new article.
+
+def _ar_heading(key_line: str, word: str) -> int | None:
+    """Number of an Arabic heading line such as 'الماده الثانيه عشره:' (match_key form), or None.
+
+    Like the English rule: the number must be alone on the line or followed by a separator,
+    so a cross-reference ('المادة الخامسة من هذا النظام') is not a heading.
     """
-    heads: list[tuple[int, int, int]] = []  # (start, end_of_heading, number)
+    line = key_line.strip()
+    if not line.startswith(word):
+        return None
+    rest = line[len(word):].strip()
+    m = _AR_DIGITS.match(rest)
+    if m:
+        n, tail = int(m.group(1)), rest[m.end():].strip()
+    else:
+        tokens = rest.split()
+        k = number_tokens([t.rstrip(_AR_SEP) for t in tokens])
+        # A separator glued to a number word ("الأولى:") ends the number there.
+        k = next((i + 1 for i in range(k) if tokens[i][-1] in _AR_SEP), k)
+        if k == 0:
+            return None
+        n = ordinal_to_int(" ".join(t.rstrip(_AR_SEP) for t in tokens[:k]))
+        if n is None:
+            return None
+        glued = tokens[k - 1][-1] if tokens[k - 1][-1] in _AR_SEP else ""
+        tail = (glued + " " + " ".join(tokens[k:])).strip()
+    if tail and tail[0] not in _AR_SEP:
+        return None
+    return n
+
+
+def _lines(text: str):
+    pos = 0
+    for line in text.split("\n"):
+        yield pos, line
+        pos += len(line) + 1
+
+
+def _law_heads(text: str, lang: str) -> list[tuple[int, int, int]]:
+    """(start, end_of_heading, number) per article. Numbers must strictly increase, so a stray
+    heading-like line (e.g. a cross-reference after a PDF line wrap) does not start an article."""
+    heads: list[tuple[int, int, int]] = []
     last = 0
+    if lang == "ar":
+        for pos, line in _lines(match_key(text)):
+            n = _ar_heading(line, "الماده")
+            if n is not None and n > last:
+                heads.append((pos, pos + len(line), n))
+                last = n
+        return heads
     for m in ARTICLE_RE.finditer(text):
         n = _article_number(m.group("num"))
         if n is None or n <= last:
             continue
         heads.append((m.start(), m.end(), n))
         last = n
+    return heads
 
-    chapters = [(m.start(), f"{m.group('kind').title()} {m.group('label')}"
-                 + (f": {m.group('title').strip()}" if (m.group("title") or "").strip() else ""))
-                for m in CHAPTER_RE.finditer(text)]
+
+def _law_chapters(text: str, lang: str) -> list[tuple[int, int, str]]:
+    """(start, end, label) of chapter / part headings ("Chapter Two: ...", "الفصل الثاني")."""
+    if lang == "ar":
+        out = []
+        for pos, line in _lines(match_key(text)):
+            if any(_ar_heading(line, w) is not None for w in ("الباب", "الفصل")):
+                out.append((pos, pos + len(line), text[pos:pos + len(line)].strip()))
+        return out
+    return [(m.start(), m.end(), f"{m.group('kind').title()} {m.group('label')}"
+             + (f": {m.group('title').strip()}" if (m.group("title") or "").strip() else ""))
+            for m in CHAPTER_RE.finditer(text)]
+
+
+_LAW_WORDS = {"en": ("Article", "Preamble", "part"), "ar": ("المادة", "الديباجة", "جزء")}
+
+
+def chunk_law(text: str, law_title: str, max_chars: int = MAX_CHARS, lang: str = "en") -> list[Chunk]:
+    """Split a law into article-level chunks; each chunk keeps its article number."""
+    heads = _law_heads(text, lang)
+    chapter_spans = _law_chapters(text, lang)
+    article_word, preamble_word, part_word = _LAW_WORDS["ar" if lang == "ar" else "en"]
 
     def chapter_at(pos: int) -> str | None:
         current = None
-        for start, label in chapters:
+        for start, _end, label in chapter_spans:
             if start > pos:
                 break
             current = label
         return current
+
+    def without_chapters(start: int, stop: int) -> str:
+        """Article text minus chapter headings inside it: those belong to the next article."""
+        pieces, cur = [], start
+        for c_start, c_end, _ in chapter_spans:
+            if start <= c_start < stop:
+                pieces.append(text[cur:c_start])
+                cur = c_end
+        pieces.append(text[cur:stop])
+        return re.sub(r"\n{3,}", "\n\n", "".join(pieces)).strip()
 
     chunks: list[Chunk] = []
     if not heads:
@@ -159,17 +239,16 @@ def chunk_law(text: str, law_title: str, max_chars: int = MAX_CHARS) -> list[Chu
 
     preamble = text[: heads[0][0]].strip()
     for i, part in enumerate(split_text(preamble, max_chars)):
-        chunks.append(Chunk(f"{law_title} — Preamble\n{part}", section_ref="preamble", metadata={"part": i}))
+        chunks.append(Chunk(f"{law_title} — {preamble_word}\n{part}", section_ref="preamble", metadata={"part": i}))
 
     for idx, (start, _end, n) in enumerate(heads):
         stop = heads[idx + 1][0] if idx + 1 < len(heads) else len(text)
-        body = text[start:stop].strip()
-        # Chapter headings that sit between two articles belong to the next one.
-        body = CHAPTER_RE.sub("", body).strip() if idx + 1 < len(heads) else body
+        body = without_chapters(start, stop) if idx + 1 < len(heads) else text[start:stop].strip()
         chapter = chapter_at(start)
         parts = split_text(body, max_chars)
         for p, part in enumerate(parts):
-            header = f"{law_title} — Article {n}" + (f" (part {p + 1}/{len(parts)})" if len(parts) > 1 else "")
+            suffix = f" ({part_word} {p + 1}/{len(parts)})" if len(parts) > 1 else ""
+            header = f"{law_title} — {article_word} {n}{suffix}"
             meta = {"part": p, "parts": len(parts)}
             if chapter:
                 meta["chapter"] = chapter

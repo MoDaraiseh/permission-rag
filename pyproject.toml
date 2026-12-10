@@ -23,7 +23,9 @@ select = ["E", "F", "W", "B", "UP", "SIM", "I", "RUF", "S", "PLE", "PLW"]
 ignore = [
   "S101",     # assert is how pytest works
   "S311",     # random is only used for deterministic fixture data, never for secrets
-  "RUF001",   # en/em dashes are intentional (law headings, chunk headers)
+  "RUF001",   # en/em dashes and Arabic letters in strings are intentional (law headings, Arabic laws)
+  "RUF002",   # Arabic in docstrings is intentional (Arabic law examples)
+  "RUF003",   # Arabic in comments is intentional
   "PLW2901",  # reassigning a loop variable while normalising text is fine here
   "SIM905",   # "a b c".split() reads better than a long list literal for word tables
 ]

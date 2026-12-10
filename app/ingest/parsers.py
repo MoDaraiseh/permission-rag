@@ -8,6 +8,8 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from pypdf import PdfReader
 
+from app.ingest import arabic
+
 SUPPORTED_SUFFIXES = {".pdf", ".html", ".htm", ".txt", ".md"}
 
 # Elements that never hold law text on a typical page.
@@ -17,7 +19,9 @@ _HTML_BLOCK = ["p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
 
 
 def normalize_text(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text)
+    # NFKC also turns Arabic presentation forms (common in PDFs) back into plain letters;
+    # arabic.clean drops tatweel and short-vowel marks (see app/ingest/arabic.py).
+    text = arabic.clean(unicodedata.normalize("NFKC", text))
     text = text.replace("­", "")              # soft hyphen
     text = re.sub(r"(\w)-\n(\w)", r"\1\2", text)   # de-hyphenate PDF line wraps
     text = re.sub(r"[ \t ]+", " ", text)
@@ -32,7 +36,11 @@ def parse_pdf(path: Path) -> str:
     text = "\n\n".join(pages)
     if not text.strip():
         raise ValueError(f"{path.name}: no extractable text (scanned PDF? OCR is out of scope)")
-    return normalize_text(text)
+    text = normalize_text(text)
+    if arabic.looks_reversed(text):
+        raise ValueError(f"{path.name}: the PDF's Arabic text comes out in reversed (visual) order; "
+                         "save the law's web page as HTML instead")
+    return text
 
 
 def parse_html(path: Path) -> str:
