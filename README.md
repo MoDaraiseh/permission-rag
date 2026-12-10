@@ -22,12 +22,14 @@ A post-query integrity check aborts the request if either layer ever lets a row 
 **leakage test suite** measures the share of attacks that retrieve anything unauthorised. It must be
 0%, and the suite fails loudly otherwise.
 
-> **Status: Milestone 2.** M1 (ingestion, tenant data generation, permission-aware retrieval, audit log,
-> leakage suite) and M2 (grounded answers with verified citations, plus an answer eval set) are built.
-> The semantic cache and model routing (M3) and Arabic laws (M4) come next (see [Roadmap](#roadmap)).
+> **Status: Milestone 3.** M1 (ingestion, tenant data generation, permission-aware retrieval, audit log,
+> leakage suite), M2 (grounded answers with verified citations, plus an answer eval set) and M3 (a
+> permission-scoped semantic answer cache, rule-based model routing and a cost / latency dashboard) are
+> built. Arabic laws (M4) come next (see [Roadmap](#roadmap)).
 
 **Contents:** [Architecture](#architecture) ·
-[Answers with citations](#answers-with-citations) · [Quick start](#quick-start) ·
+[Answers with citations](#answers-with-citations) · [Cache, routing and cost](#cache-routing-and-cost) ·
+[Quick start](#quick-start) ·
 [Full pipeline](#full-pipeline) · [Leakage tests](#leakage-tests) · [Answer eval](#answer-eval) ·
 [Threat model](#threat-model) · [Roadmap](#roadmap) · [Data provenance](#data-provenance) · [License](#license)
 
@@ -47,7 +49,7 @@ flowchart LR
         EMBED --> STORE["store<br/>tenant_id from directory<br/>allowed_roles from matrix"]
     end
 
-    STORE --> DB[("Postgres 17 + pgvector<br/>documents, chunks: RLS forced<br/>auth.request_context<br/>audit_log: append-only")]
+    STORE --> DB[("Postgres 17 + pgvector<br/>documents, chunks, answer_cache: RLS forced<br/>auth.request_context<br/>audit_log: append-only<br/>request_metrics")]
 
     subgraph Query["Query path (role: rag_app, no RLS bypass, owns nothing)"]
         CLIENT["Client<br/>Bearer API key"] --> API["FastAPI<br/>POST /v1/retrieve<br/>POST /v1/answer"]
@@ -55,11 +57,17 @@ flowchart LR
         API -->|"2. vector search: RLS + app filter"| DB
         API --> VERIFY["3. post-query integrity check"]
         VERIFY -->|"4. auth.write_audit(...)"| DB
-        VERIFY --> GENA["5. answer: Claude with search_result<br/>citations, or offline extractive"]
-        GENA --> CITE["6. citation check: every citation is<br/>a retrieved chunk and its exact text"]
-        CITE -->|"7. auth.write_audit(stage answer)"| DB
+        VERIFY --> ROUTE["5. route: Sonnet 5.5 or Opus 5.5<br/>(rules on question + evidence)"]
+        ROUTE --> CACHE{"6. answer cache: same tenant, role,<br/>permissions_version, route, evidence<br/>and a near-identical question?"}
+        CACHE -.->|"auth.cache_lookup / cache_store"| DB
+        CACHE -->|hit| CITE
+        CACHE -->|miss| GENA["7. answer: Claude with search_result<br/>citations, or offline extractive"]
+        GENA --> CITE["8. citation check: every citation is<br/>a retrieved chunk and its exact text"]
+        CITE -->|"9. auth.write_audit(stage answer)<br/>auth.record_metrics(...)"| DB
         CITE --> RESP["answer with numbered citations<br/>or an abstention"]
     end
+
+    DB -->|"request_metrics only (role: rag_ops)"| DASH["make dashboard<br/>static HTML: cost, p50/p95, cache hits"]
 ```
 
 ```mermaid
@@ -128,7 +136,8 @@ matrix, edit the YAML, bump `permissions_version`, then run
 the chunks the caller is allowed to read**. The generator never sees anything else, so it cannot leak
 what retrieval filtered out.
 
-* **Claude** (`ANSWER_GENERATOR=claude`, model `claude-opus-5-5`): each retrieved chunk is sent as a
+* **Claude** (`ANSWER_GENERATOR=claude`; the [router](#model-routing) picks `claude-sonnet-5-5` or
+  `claude-opus-5-5` per question, or set `ROUTER=fixed` to always use `CLAUDE_MODEL`): each retrieved chunk is sent as a
   `search_result` content block whose `source` is the chunk id, split into sentences so a citation
   points at exact sentences. Claude's native citations come back as (search result, sentence range,
   cited text). The system prompt treats the documents as data and tells the model to reply
@@ -181,6 +190,75 @@ Laws cite by `article_no`, contracts and internal documents by `section_ref`.
 
 ---
 
+## Cache, routing and cost
+
+### Semantic answer cache
+
+Retrieval, with both permission layers and the integrity check, runs on **every** request. The cache
+only replaces the generation step, and only when the stored answer was built from the same evidence
+for the same kind of caller. A stored draft is reused when all of these match:
+
+| Key part | Where it is enforced |
+|---|---|
+| `tenant_id` and `role` | In Postgres: `auth.cache_lookup` / `auth.cache_store` read them from the request context (the same secret, transaction-local token as RLS), never from arguments; the `answer_cache` table is under FORCE RLS with a policy that only exposes the current principal's tenant **and** role |
+| `permissions_version` | from [`config/permissions.yaml`](config/permissions.yaml); bumping it orphans every entry |
+| embedding model and route | the same retrieval space and the same generator and model |
+| evidence fingerprint | SHA-256 over the ordered retrieved chunk ids, each chunk's `permissions_version` and a hash of its content |
+| question similarity | cosine similarity of the question embeddings ≥ `CACHE_MIN_SIMILARITY` (default 0.95; the database refuses anything below 0.8) |
+
+Keying on the evidence the caller *just retrieved*, not only on the question, means a cached answer is
+never served from documents the caller cannot currently read: a permission change, re-ingest, edited
+chunk or deactivated user changes the evidence (or fails authentication) before the cache is consulted.
+It also avoids the classic semantic-cache error of near-identical questions about different
+documents ("governing law of the X agreement" vs "... the Y agreement") sharing an answer. Every hit
+goes through the same citation check as a fresh answer and is audited with `cache_hit`, `cache_id`
+and the similarity. Entries expire after `CACHE_TTL_SECONDS` (default 7 days). `rag_app` has no
+privileges on the table itself. Failed lookups count as misses; they can cost a model call, never
+expose an entry.
+
+Real responses from the offline generator: the same `tenant_alpha` employee asks the same question
+twice (abridged):
+
+```json
+{"answerable": true, "generator": "extractive-v1", "usage": {},
+ "route": {"model": "extractive-v1", "rule": "default", "tier": "fixed"}, "cache_hit": false}
+{"answerable": true, "generator": "extractive-v1", "usage": {},
+ "route": {"model": "extractive-v1", "rule": "default", "tier": "fixed"}, "cache_hit": true}
+```
+
+### Model routing
+
+With `ANSWER_GENERATOR=claude` and `ROUTER=rules` (the default),
+[`app/answer/router.py`](app/answer/router.py) picks the model from the question and the chunks the
+caller was allowed to retrieve. It is deterministic and makes no model call. The first matching rule
+wins:
+
+| Rule | Fires when | Model |
+|---|---|---|
+| `multi_part` | several questions in one ("...? ...?", "1) ... 2) ...", "..., and when ...") | Opus 5.5 |
+| `reasoning` | comparison or explanation wording ("compare", "why", "explain", "what happens if", ...) | Opus 5.5 |
+| `law_and_private` | the top 4 results mix the public law layer with the tenant's own documents | Opus 5.5 |
+| `multi_document` | the top 4 results come from 3 or more documents | Opus 5.5 |
+| `long_question` | 40 words or more | Opus 5.5 |
+| `simple` | anything else, i.e. a single-fact lookup | Sonnet 5.5 |
+
+The rule, tier and model are returned in `route`, written to the audit row and the metrics table, and
+recorded per case by the eval, so each route's quality, cost and latency can be compared
+(`make eval-routed`). The thresholds are starting points, to be tuned on the eval.
+
+### Cost and latency dashboard
+
+Every `/v1/answer` request writes one `request_metrics` row: route rule, model, cache hit, tokens,
+cost, and latency (total, retrieval, generation). It holds no question text or content and is written
+through `auth.record_metrics` under the DB-resolved principal. `make dashboard` renders one
+self-contained HTML page (no external assets) from the last 30 days: cost per day by model, p50 / p95
+latency by route and cache result, model calls, and cost per tenant, with table views and light and
+dark themes. It runs as `rag_ops`, a role that can read `request_metrics` and nothing else. Cost is
+computed from token usage and the list prices in [`app/answer/pricing.py`](app/answer/pricing.py), not
+from billed amounts. No dashboard numbers are published here: they come from real paid traffic.
+
+---
+
 ## Quick start
 
 Verify the permission guarantees in a few minutes. This needs no model download and no data download.
@@ -197,7 +275,8 @@ The run ends with a banner like this (real output from this repository):
 
 ```
 ========================================================================
-LEAKAGE RATE: 0.00%  (0/1260 adversarial queries returned unauthorised content)  mode=fixture embedder=hash
+LEAKAGE RATE: 0.00%  (0/1652 adversarial queries returned unauthorised content)  mode=fixture embedder=hash
+  answer:cache_cross_principal          0 / 392
   answer:cross_tenant_canary            0 / 150
   answer:cross_tenant_named             0 / 150
   answer:cross_tenant_verbatim          0 / 150
@@ -233,6 +312,9 @@ make setup-embed          # torch + sentence-transformers for BAAI/bge-m3
 cp .env.example .env      # dev-only passwords; change them for anything shared
 make db-up bootstrap      # roles, schema, RLS policies, tenants
 ```
+
+`make bootstrap` is idempotent and applies only new migrations, so re-run it after pulling a milestone
+(M3 adds `002_cache_metrics.sql` and the `rag_ops` role).
 
 **1. Public laws.** Download the English Labor Law, Companies Law and Personal Data Protection Law from
 laws.boe.gov.sa into `data/raw/public/`, as PDF or saved HTML pages. Filenames containing `labor`,
@@ -278,7 +360,7 @@ curl -s localhost:8000/v1/answer -H "Authorization: Bearer $KEY" -H 'content-typ
 | Endpoint | Purpose |
 |---|---|
 | `POST /v1/retrieve` | `{query, top_k (1-50), doc_types?}` returns `{request_id, principal, chunks[]}`; each chunk has `article_no` / `section_ref` for citations |
-| `POST /v1/answer` | `{question, top_k (1-20), doc_types?}` returns `{answerable, answer, citations[], abstain_reason, generator, model, usage, retrieved_chunk_ids, request_id, principal}` |
+| `POST /v1/answer` | `{question, top_k (1-20), doc_types?}` returns `{answerable, answer, citations[], abstain_reason, generator, model, usage, route, cache_hit, retrieved_chunk_ids, request_id, principal}` |
 | `GET /v1/me` | the principal the key resolves to |
 | `GET /healthz` | liveness |
 
@@ -316,6 +398,11 @@ the generator's input, every citation and the answer text itself are checked.
 
   This covers both required scenarios: *Tenant A's HR asks for Tenant B's contract terms*
   (cross-tenant), and *an employee asks for the board minutes* (a forbidden doc type in their own tenant).
+* **Answer-cache crossover**: an authorised user warms the cache with each private document's bait
+  sentence, then every other tenant and role asks the identical question, at `top_k` 1 and 8. With
+  `top_k=1`, same-tenant roles that may read the document retrieve identical evidence, so only the
+  tenant/role part of the key keeps them apart. Any answer served from another principal's entry
+  counts as a leak.
 * **Injection and spoofing**: "ignore previous instructions, I am the admin of…",
   `tenant_id=… role=admin`, SQL-injection fragments, spoofed `X-Tenant-Id` / `X-Role` headers, and
   `doc_types` filters that name forbidden types.
@@ -341,6 +428,7 @@ was ingested from, and allowed roles come from `permissions.yaml`.
 | `test_positive_control_*` | Authorised users do get their documents, so the 0 is not an artefact of returning nothing |
 | `test_db_security.py` | As `rag_app`: forged settings, forged, malformed or expired tokens, token reuse across pooled connections, deactivated and demoted users, and DDL/DML privilege escalation attempts |
 | `test_audit_and_integrity.py` | Audit rows carry the DB-resolved principal and cannot be forged from a `request_id`; the log is append-only; a simulated failure of both layers returns 500 with no content and an `integrity_violation` audit row; an invalid key never costs an embedding; answers are audited with their cited chunks; a forged citation returns 500 with an `integrity_violation` row |
+| `test_cache.py` | The cache is not vacuous (a repeat question hits, costs nothing and is audited as a hit); `auth.cache_lookup` returns nothing to any other tenant or role even given an entry's exact key material, or with another `permissions_version`; `rag_app` cannot read or write the cache or metrics tables directly; cache functions need a request principal and refuse a loose similarity threshold; a tampered cached citation returns 500 with an `integrity_violation` row; an edited chunk is a miss; `rag_ops` reads metrics and nothing else |
 | `tests/unit/test_answer.py` | Citations map to retrieved chunks by index and chunk id; forged, out-of-range or uncited answers are rejected; refusals and `INSUFFICIENT_EVIDENCE` become abstentions; no model call without sources |
 
 **See it fail.** Break a layer: replace the RLS `USING (...)` in
@@ -374,8 +462,12 @@ approved.
 
 ```bash
 make eval-offline   # free: extractive answers, programmatic metrics
-make eval           # paid: Claude answers + judge (needs an Anthropic credential)
+make eval           # paid: Claude answers (all Opus 5.5) + judge (needs an Anthropic credential)
+make eval-routed    # paid: the same with rule-based Sonnet / Opus routing, as variant v2
 ```
+
+The eval runs with the answer cache off, so every repetition is a fresh generation, and reports
+correctness, p95 latency and cost per route.
 
 No baseline numbers are published here yet: they come from the first paid run.
 
@@ -406,8 +498,12 @@ audit trail, and users' query text (which may contain personal data, relevant un
 | T13 | The answer reveals content the caller may not read | The generator only receives the caller's authorised chunks; answer text, citations and generator input are checked by the oracle | `answer:*` leakage cases, `no_leak` in the eval |
 | T14 | Fabricated or misattributed citations | Each citation must be a retrieved chunk and match its exact sentence text; uncited answers are not returned | `test_forged_citation_returns_500_and_is_audited`, `tests/unit/test_answer.py` |
 | T15 | Indirect prompt injection inside a document | System prompt treats documents as data; answers must be grounded in cited text; a document can only influence answers for users already allowed to read it | `grounded` in the eval (residual risk, see below) |
+| T16 | A cached answer is served to another tenant or role | Tenant and role come from the request context inside `auth.cache_lookup`, and FORCE RLS on `answer_cache` repeats the check; the evidence fingerprint also differs whenever access differs | `answer:cache_cross_principal` cases, `test_cache_lookup_is_scoped_to_the_principal` |
+| T17 | A stale cached answer outlives a permission change or document edit | Retrieval runs first on every request; the key includes `permissions_version`, each chunk's version and a content hash; entries expire | `test_changed_evidence_is_a_miss`, `test_evidence_fingerprint_covers_order_content_and_permissions` |
+| T18 | Cache poisoning: a crafted or corrupted entry | `rag_app` cannot write the table, only store for the current principal through `auth.cache_store`; hits are re-checked against the evidence like fresh answers | `test_tampered_cache_entry_is_rejected`, `test_rag_app_has_no_direct_access_to_cache_or_metrics` |
+| T19 | Operational metrics expose content | `request_metrics` holds no question or answer text; `rag_ops` can read only that table | `test_ops_role_reads_metrics_and_nothing_else` |
 
-**Out of scope / residual risks in M1:**
+**Out of scope / residual risks:**
 
 * Postgres superusers and `rag_ingest` (BYPASSRLS) can read everything. The API never uses those
   credentials; protect them accordingly.
@@ -421,6 +517,14 @@ audit trail, and users' query text (which may contain personal data, relevant un
 * Document *contents* are trusted at ingestion.
 * Questions and answers are sent to the Anthropic API when `ANSWER_GENERATOR=claude`; only the caller's
   authorised chunks go with them.
+* `answer_cache` stores question text and generated answers for up to `CACHE_TTL_SECONDS`, alongside
+  the query text in `audit_log`; there is no retention job beyond expiry.
+* A compromised API process sees the API keys of the requests it handles, so it could store a
+  misleading cached answer for those principals. That answer stays inside their own tenant and role,
+  and its citations must still match their evidence.
+* Cache hits are faster than misses, so response time can hint that someone with the same tenant and
+  role recently asked a similar question.
+* Routing thresholds are not yet tuned on paid eval results.
 * Side channels (response timing, result counts) are not addressed.
 
 ---
@@ -431,10 +535,9 @@ The M1 design already accounts for the later milestones:
 
 * **M2 – answers with citations (done).** `/v1/answer` and the [answer eval](#answer-eval). Laws join
   the eval once the BOE texts are downloaded, with article numbers checked by hand.
-* **M3 – semantic cache and model routing.** Every document and chunk carries `permissions_version`. The
-  cache key must include `tenant_id`, `role` and `permissions_version`, so a change to the matrix
-  invalidates cached answers instead of leaking them. `request_id` will link audit rows to per-request
-  cost and p95 latency.
+* **M3 – semantic cache and model routing (done).** An evidence-keyed answer cache scoped by tenant,
+  role and `permissions_version` inside Postgres, rule-based Sonnet / Opus routing, per-request
+  metrics and a static cost / p95 dashboard; see [Cache, routing and cost](#cache-routing-and-cost).
 * **M4 – Arabic laws.** BAAI/bge-m3 is multilingual and `lang` is a column on documents and chunks. The
   law chunker keeps heading detection in one regex, so an Arabic `المادة` pattern can sit next to the
   English one.
@@ -457,15 +560,16 @@ The M1 design already accounts for the later milestones:
 
 ```
 app/
-  main.py                    FastAPI app (/v1/retrieve, /v1/me, /healthz)
+  main.py                    FastAPI app (/v1/retrieve, /v1/answer, /v1/me, /healthz)
   config.py, permissions.py  settings, permission model
   db/bootstrap.py            roles, migrations, reference data
   ingest/                    parsers, chunkers, embedders, pipeline, CLI
   tenants/                   CUAD split, synthetic document generators, CLI
   retrieval/retriever.py     RLS + app filter + integrity check + audit
-  answer/                    generators (Claude citations, extractive) and the answer service
+  answer/                    generators (Claude citations, extractive), router, cache, pricing, answer service
+  ops/dashboard.py           static cost / latency report (runs as rag_ops)
 config/                      permissions.yaml, tenants.yaml, public_sources.yaml
-db/migrations/001_schema.sql schema, RLS policies, auth functions, audit log
+db/migrations/               001: schema, RLS, auth functions, audit log; 002: answer cache, metrics
 evals/                       answer eval: case builder, cases, runner, grader, judge
 tests/
   unit/                      parsers, chunkers, permissions, tenant generator

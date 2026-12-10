@@ -45,8 +45,17 @@ make eval-offline                            # free: extractive answers, program
 .venv/bin/python -m evals.run --approve-harness   # once, after reviewing evals/*.py and cases
 .venv/bin/python -m evals.run --selftest     # 4 judge calls: an oracle must pass, nulls must fail
 .venv/bin/python -m evals.run --limit 5      # paid pilot: 5 cases, prints measured cost and latency
-make eval                                    # paid: all 60 cases, Claude answers + judge
+make eval                                    # paid: all 60 cases, Claude answers (all Opus 5.5) + judge
+make eval-routed                             # paid: same, rule-based Sonnet / Opus routing (variant v2)
 ```
+
+`--router fixed` (the default, `make eval`) answers everything with `--model`; `--router rules` uses
+the [router](../app/answer/router.py). Each row records the route rule, tier and model, and the
+summary breaks `correct`, p95 latency and cost down by route, so the routed variant can be compared
+with the all-Opus baseline per route as well as overall. The semantic answer cache is off during
+evals (`--cache` turns it on) so every repetition is a fresh generation and latency and cost are those
+of real model calls. The runner checks that the model that served each answer is the one the router
+asked for.
 
 The harness gate refuses to run while the runner, grader, judge or cases differ from what was last
 approved, so a changed grader cannot silently change the numbers.
