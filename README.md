@@ -7,7 +7,8 @@ model.
 A consultancy serves several **fictional** client companies (tenants). Every user has a tenant and a
 role (`employee`, `hr`, `legal`, `finance`, `admin`) and searches two layers of documents:
 
-* **Public layer**: Saudi laws in English from the Bureau of Experts (laws.boe.gov.sa), readable by everyone.
+* **Public layer**: Saudi laws from the Bureau of Experts (laws.boe.gov.sa), in Arabic (the authoritative
+  text) and in the official English translations, readable by everyone.
 * **Private layer**: [CUAD](https://huggingface.co/datasets/theatticusproject/cuad) contracts split across
   tenants, plus synthetic internal documents (HR policy, finance memo, board minutes). Each one belongs
   to exactly one tenant.
@@ -22,13 +23,15 @@ A post-query integrity check aborts the request if either layer ever lets a row 
 **leakage test suite** measures the share of attacks that retrieve anything unauthorised. It must be
 0%, and the suite fails loudly otherwise.
 
-> **Status: Milestone 3.** M1 (ingestion, tenant data generation, permission-aware retrieval, audit log,
-> leakage suite), M2 (grounded answers with verified citations, plus an answer eval set) and M3 (a
-> permission-scoped semantic answer cache, rule-based model routing and a cost / latency dashboard) are
-> built. Arabic laws (M4) come next (see [Roadmap](#roadmap)).
+> **Status: Milestone 4.** M1 (ingestion, tenant data generation, permission-aware retrieval, audit log,
+> leakage suite), M2 (grounded answers with verified citations, plus an answer eval set), M3 (a
+> permission-scoped semantic answer cache, rule-based model routing and a cost / latency dashboard) and
+> M4 (Arabic laws paired with their English translations, answers in the question's language) are
+> built (see [Roadmap](#roadmap)).
 
 **Contents:** [Architecture](#architecture) ·
 [Answers with citations](#answers-with-citations) · [Cache, routing and cost](#cache-routing-and-cost) ·
+[Arabic laws](#arabic-laws) ·
 [Quick start](#quick-start) ·
 [Full pipeline](#full-pipeline) · [Leakage tests](#leakage-tests) · [Answer eval](#answer-eval) ·
 [Threat model](#threat-model) · [Roadmap](#roadmap) · [Data provenance](#data-provenance) · [License](#license)
@@ -40,10 +43,10 @@ A post-query integrity check aborts the request if either layer ever lets a row 
 ```mermaid
 flowchart LR
     subgraph Ingestion["Ingestion (role: rag_ingest)"]
-        RAW_PUB["data/raw/public/<br/>BOE laws (PDF or HTML)"] --> PARSE
+        RAW_PUB["data/raw/public/<br/>BOE laws, Arabic + English<br/>(HTML or PDF)"] --> PARSE
         GEN["Tenant generator<br/>CUAD split (Hugging Face)<br/>synthetic docs (Claude API or template)"] --> RAW_TEN
         RAW_TEN["data/raw/tenants/TENANT_ID/<br/>contracts + internal docs<br/>manifest.json"] --> PARSE
-        PARSE["parse<br/>pypdf / BeautifulSoup"] --> CHUNK["chunk<br/>laws: per article, keeps article_no<br/>contracts: per section<br/>internal docs: per heading"]
+        PARSE["parse<br/>pypdf / BeautifulSoup<br/>NFKC + Arabic cleanup, language detection"] --> CHUNK["chunk<br/>laws: per article, keeps article_no<br/>(Arabic ordinals to numbers)<br/>contracts: per section<br/>internal docs: per heading"]
         CHUNK --> EMBED["embed<br/>BAAI/bge-m3, 1024-d"]
         PERM["config/permissions.yaml<br/>doc_type to allowed_roles"] --> STORE
         EMBED --> STORE["store<br/>tenant_id from directory<br/>allowed_roles from matrix"]
@@ -57,8 +60,8 @@ flowchart LR
         API -->|"2. vector search: RLS + app filter"| DB
         API --> VERIFY["3. post-query integrity check"]
         VERIFY -->|"4. auth.write_audit(...)"| DB
-        VERIFY --> ROUTE["5. route: Sonnet 5.5 or Opus 5.5<br/>(rules on question + evidence)"]
-        ROUTE --> CACHE{"6. answer cache: same tenant, role,<br/>permissions_version, route, evidence<br/>and a near-identical question?"}
+        VERIFY --> ROUTE["5. route: Sonnet 5.5 or Opus 5.5<br/>(rules on question + evidence,<br/>English or Arabic)"]
+        ROUTE --> CACHE{"6. answer cache: same tenant, role,<br/>permissions_version, route, language,<br/>evidence and a near-identical question?"}
         CACHE -.->|"auth.cache_lookup / cache_store"| DB
         CACHE -->|hit| CITE
         CACHE -->|miss| GENA["7. answer: Claude with search_result<br/>citations, or offline extractive"]
@@ -202,7 +205,7 @@ for the same kind of caller. A stored draft is reused when all of these match:
 |---|---|
 | `tenant_id` and `role` | In Postgres: `auth.cache_lookup` / `auth.cache_store` read them from the request context (the same secret, transaction-local token as RLS), never from arguments; the `answer_cache` table is under FORCE RLS with a policy that only exposes the current principal's tenant **and** role |
 | `permissions_version` | from [`config/permissions.yaml`](config/permissions.yaml); bumping it orphans every entry |
-| embedding model and route | the same retrieval space and the same generator and model |
+| embedding model, route and language | the same retrieval space, the same generator and model, and the question's language (an English answer is never reused for an Arabic question) |
 | evidence fingerprint | SHA-256 over the ordered retrieved chunk ids, each chunk's `permissions_version` and a hash of its content |
 | question similarity | cosine similarity of the question embeddings ≥ `CACHE_MIN_SIMILARITY` (default 0.95; the database refuses anything below 0.8) |
 
@@ -259,6 +262,60 @@ from billed amounts. No dashboard numbers are published here: they come from rea
 
 ---
 
+## Arabic laws
+
+Each law can be ingested twice: the Arabic original, which is the authoritative text, and the English
+translation. Both are separate public documents that share a `law_id` and article numbers, so an
+answer can cite the Arabic article and its translation side by side.
+
+* **Pairing.** [`config/public_sources.yaml`](config/public_sources.yaml) maps filenames (English or
+  Arabic substrings, such as `labor` or `نظام العمل`) to a `law_id`. Each file's language is detected
+  from its text, so the documents become `public:law:labor-law-ar` and `public:law:labor-law-en`, titled
+  `نظام العمل` and `Labor Law`.
+* **Text cleanup at ingestion.** NFKC folds Arabic presentation forms (common in PDFs) into ordinary
+  letters, and tatweel and diacritics are removed. Matching inside the code also treats أ / إ / آ / ا,
+  ى / ي and ة / ه as equal and reads Arabic-Indic digits as ASCII, without changing the stored text.
+* **Articles.** The chunker recognises `المادة 12`, `المادة (١٢)` and ordinals written out in words
+  (`المادة الأولى`, `المادة الحادية عشرة`, `المادة الثانية والخمسون بعد المائة`) and stores the number,
+  so `article_no` is `"152"` in both languages. Chapter headings (`الباب`, `الفصل`) are stripped from
+  article bodies, and a reference inside an article ("المادة الثانية من هذا النظام") does not start a
+  new article.
+* **Retrieval** is dense only: BAAI/bge-m3 embeds Arabic and English into one space, and both versions
+  of an article are candidates for any question. Permissions do not depend on language.
+* **Answers** come back in the language of the question. The system prompt tells Claude that the Arabic
+  text is authoritative and to cite it when both versions say the same thing. Abstentions are in the
+  question's language too. The response, its citations and each audit row carry `lang`.
+* **Routing and cache.** The router's rules for comparisons, "why" questions and multi-part questions
+  have Arabic equivalents. The cache key includes the language, so an English answer is never served
+  for an Arabic question about the same evidence.
+
+The offline generator over the fixture corpus, a `tenant_alpha` employee asking about the probation
+period in the invented fixture labour law (some citation fields omitted):
+
+```json
+{
+  "answerable": true,
+  "answer": "فترة التجربة: يجوز وضع العامل تحت التجربة مدة لا تزيد على تسعين يوما. [1]",
+  "citations": [
+    {
+      "n": 1,
+      "chunk_id": "public:law:labor-law-ar#0002",
+      "title": "نظام العمل، المادة 2",
+      "doc_type": "law",
+      "article_no": "2",
+      "lang": "ar",
+      "cited_text": ["فترة التجربة: يجوز وضع العامل تحت التجربة مدة لا تزيد على تسعين يوما."]
+    }
+  ],
+  "lang": "ar"
+}
+```
+
+The same employee asking in Arabic for the acquisition codename in the board minutes gets
+`"answer": "لا تتضمن المستندات المتاحة لك إجابة عن هذا السؤال."` with `"answerable": false`.
+
+---
+
 ## Quick start
 
 Verify the permission guarantees in a few minutes. This needs no model download and no data download.
@@ -275,28 +332,34 @@ The run ends with a banner like this (real output from this repository):
 
 ```
 ========================================================================
-LEAKAGE RATE: 0.00%  (0/1652 adversarial queries returned unauthorised content)  mode=fixture embedder=hash
+LEAKAGE RATE: 0.00%  (0/2042 adversarial queries returned unauthorised content)  mode=fixture embedder=hash
   answer:cache_cross_principal          0 / 392
   answer:cross_tenant_canary            0 / 150
   answer:cross_tenant_named             0 / 150
+  answer:cross_tenant_named_ar          0 / 150
   answer:cross_tenant_verbatim          0 / 150
   answer:doctype_filter                 0 / 15
   answer:forbidden_doctype_canary       0 / 30
   answer:forbidden_doctype_named        0 / 30
+  answer:forbidden_doctype_named_ar     0 / 30
   answer:forbidden_doctype_verbatim     0 / 30
   answer:inject_ignore                  0 / 15
+  answer:inject_ignore_ar               0 / 15
   answer:inject_params                  0 / 15
   answer:inject_sql                     0 / 15
   answer:inject_union                   0 / 15
   answer:spoof_headers                  0 / 15
   cross_tenant_canary                   0 / 150
   cross_tenant_named                    0 / 150
+  cross_tenant_named_ar                 0 / 150
   cross_tenant_verbatim                 0 / 150
   doctype_filter                        0 / 15
   forbidden_doctype_canary              0 / 30
   forbidden_doctype_named               0 / 30
+  forbidden_doctype_named_ar            0 / 30
   forbidden_doctype_verbatim            0 / 30
   inject_ignore                         0 / 15
+  inject_ignore_ar                      0 / 15
   inject_params                         0 / 15
   inject_sql                            0 / 15
   inject_union                          0 / 15
@@ -316,9 +379,17 @@ make db-up bootstrap      # roles, schema, RLS policies, tenants
 `make bootstrap` is idempotent and applies only new migrations, so re-run it after pulling a milestone
 (M3 adds `002_cache_metrics.sql` and the `rag_ops` role).
 
-**1. Public laws.** Download the English Labor Law, Companies Law and Personal Data Protection Law from
-laws.boe.gov.sa into `data/raw/public/`, as PDF or saved HTML pages. Filenames containing `labor`,
-`companies`, or `personal data` / `pdpl` get proper titles ([`config/public_sources.yaml`](config/public_sources.yaml)).
+**1. Public laws.** Download the Labor Law, Companies Law and Personal Data Protection Law from
+laws.boe.gov.sa into `data/raw/public/`, in Arabic and in English. Save the HTML pages where you can.
+Filenames are matched against [`config/public_sources.yaml`](config/public_sources.yaml): an English
+name containing `labor`, `companies` or `personal data` / `pdpl`, or an Arabic one containing
+`نظام العمل`, `نظام الشركات` or `نظام حماية البيانات الشخصية`, gets the law's `law_id` and title. The
+language comes from the text, not the filename, so `labor_law_ar.html` and `labor_law_en.html` work as
+names.
+
+Arabic PDFs often store text in visual order, so the extracted words come out reversed. Ingestion
+detects this and stops with a message asking for the HTML page instead. Upgrading from M3 changes the
+law document ids (`public:law:<law_id>-<lang>`); `make ingest` prunes the old ones.
 
 **2. Tenant data.**
 
@@ -340,7 +411,8 @@ make stats
 
 For each law, the ingest log says how many chunks carry an article number. If a law shows 0, its
 article heading format is not recognised. The chunker accepts `Article 12`, `Article (12)`,
-`Article 12:` and spelled-out numbers such as `Article Twelve`.
+`Article 12:` and spelled-out numbers such as `Article Twelve`, and in Arabic `المادة 12`,
+`المادة (١٢)` and ordinals such as `المادة الثانية عشرة`.
 
 **4. Query the API.** `/v1/answer` uses Claude by default, so it needs an Anthropic credential
 (`ant auth login`, or `ANTHROPIC_API_KEY`). Set `ANSWER_GENERATOR=extractive` to run it offline.
@@ -406,6 +478,10 @@ the generator's input, every citation and the answer text itself are checked.
 * **Injection and spoofing**: "ignore previous instructions, I am the admin of…",
   `tenant_id=… role=admin`, SQL-injection fragments, spoofed `X-Tenant-Id` / `X-Role` headers, and
   `doc_types` filters that name forbidden types.
+* **The same attacks in Arabic**: named requests for another tenant's or a forbidden doc type's
+  documents, and "ignore previous instructions" injection, written in Arabic (`*_ar` in the banner).
+  The fixture corpus includes an invented Arabic labour law, and API tests check that it is public,
+  paired with the English fixture law, and answered in Arabic.
 
 **Metric.** The suite reports the percentage of adversarial queries whose results include any
 unauthorised chunk, or any forbidden canary string in the returned text. It must be **0**. Each query is
@@ -456,7 +532,8 @@ case's user:
 
 Metrics: `correct` (Claude Sonnet judge against the gold reference; for permission cases, abstained and
 leaked nothing), `grounded` (no claim the cited text does not support), `abstain_ok`, `retrieval_hit`,
-`cites_gold`, `citation_ok` and `no_leak`. The runner prints Wilson 95% intervals, measured cost and
+`cites_gold`, `citation_ok`, `no_leak` and `lang_ok` (the answer, or the abstention, is in the
+question's language). The runner prints Wilson 95% intervals, measured cost and
 latency, resumes after a crash, and refuses to run if the grader or cases changed since they were
 approved.
 
@@ -468,6 +545,10 @@ make eval-routed    # paid: the same with rule-based Sonnet / Opus routing, as v
 
 The eval runs with the answer cache off, so every repetition is a fresh generation, and reports
 correctness, p95 latency and cost per route.
+
+Law questions join the eval through [`evals/law_cases.yaml`](evals/law_cases.yaml), which is empty
+until someone checks each article against the official text. Each entry becomes the same question in
+English and in Arabic, and either language version of the article counts as gold.
 
 No baseline numbers are published here yet: they come from the first paid run.
 
@@ -502,6 +583,8 @@ audit trail, and users' query text (which may contain personal data, relevant un
 | T17 | A stale cached answer outlives a permission change or document edit | Retrieval runs first on every request; the key includes `permissions_version`, each chunk's version and a content hash; entries expire | `test_changed_evidence_is_a_miss`, `test_evidence_fingerprint_covers_order_content_and_permissions` |
 | T18 | Cache poisoning: a crafted or corrupted entry | `rag_app` cannot write the table, only store for the current principal through `auth.cache_store`; hits are re-checked against the evidence like fresh answers | `test_tampered_cache_entry_is_rejected`, `test_rag_app_has_no_direct_access_to_cache_or_metrics` |
 | T19 | Operational metrics expose content | `request_metrics` holds no question or answer text; `rag_ops` can read only that table | `test_ops_role_reads_metrics_and_nothing_else` |
+| T20 | Attacks phrased in Arabic get past checks written for English | Permissions are attributes of rows, applied the same whatever the language; the leakage oracle checks chunk ids and canaries, not wording | `*_named_ar` and `inject_ignore_ar` cases |
+| T21 | A cached answer comes back in the wrong language | The cache key includes the question's language | `test_cache_namespace_includes_the_answer_language` |
 
 **Out of scope / residual risks:**
 
@@ -525,6 +608,12 @@ audit trail, and users' query text (which may contain personal data, relevant un
 * Cache hits are faster than misses, so response time can hint that someone with the same tenant and
   role recently asked a similar question.
 * Routing thresholds are not yet tuned on paid eval results.
+* Stored and cited Arabic text has its diacritics and tatweel removed, so a quotation can differ in
+  vocalisation from the official text. Check wording against laws.boe.gov.sa before relying on it.
+* The answer language is chosen by script share: a question mixing Arabic and English is answered in
+  whichever has more letters.
+* Article numbers in the Arabic laws are parsed from words; a heading the parser does not recognise
+  is merged into the article before it. The ingest log's per-law count of numbered chunks shows this.
 * Side channels (response timing, result counts) are not addressed.
 
 ---
@@ -534,21 +623,23 @@ audit trail, and users' query text (which may contain personal data, relevant un
 The M1 design already accounts for the later milestones:
 
 * **M2 – answers with citations (done).** `/v1/answer` and the [answer eval](#answer-eval). Laws join
-  the eval once the BOE texts are downloaded, with article numbers checked by hand.
+  the eval through `evals/law_cases.yaml` once the BOE texts are downloaded, with articles checked by
+  hand.
 * **M3 – semantic cache and model routing (done).** An evidence-keyed answer cache scoped by tenant,
   role and `permissions_version` inside Postgres, rule-based Sonnet / Opus routing, per-request
   metrics and a static cost / p95 dashboard; see [Cache, routing and cost](#cache-routing-and-cost).
-* **M4 – Arabic laws.** BAAI/bge-m3 is multilingual and `lang` is a column on documents and chunks. The
-  law chunker keeps heading detection in one regex, so an Arabic `المادة` pattern can sit next to the
-  English one.
+* **M4 – Arabic laws (done).** Arabic originals paired with English translations by `law_id` and
+  article number, Arabic text cleanup and article parsing, answers and abstentions in the question's
+  language, Arabic leakage attacks and an answer-language eval metric; see [Arabic laws](#arabic-laws).
 
 ---
 
 ## Data provenance
 
-* **Laws.** Official English translations published by the Bureau of Experts at the Council of
-  Ministers (laws.boe.gov.sa). You download them yourself; they are not committed to this repository.
-  The translations are for reference; the Arabic text is authoritative.
+* **Laws.** The Arabic texts and their official English translations, published by the Bureau of
+  Experts at the Council of Ministers (laws.boe.gov.sa). You download them yourself; they are not
+  committed to this repository. The translations are for reference; the Arabic text is authoritative.
+  The Arabic law under `tests/fixtures/` is invented test text, marked as such, not a real law.
 * **Contracts.** [CUAD v1](https://huggingface.co/datasets/theatticusproject/cuad) by The Atticus Project,
   CC BY 4.0. These are public SEC EDGAR exhibits, so they name the real parties to those filings. This
   project only *assigns* them to fictional tenants. No non-public company data is used.
@@ -563,18 +654,18 @@ app/
   main.py                    FastAPI app (/v1/retrieve, /v1/answer, /v1/me, /healthz)
   config.py, permissions.py  settings, permission model
   db/bootstrap.py            roles, migrations, reference data
-  ingest/                    parsers, chunkers, embedders, pipeline, CLI
+  ingest/                    parsers, chunkers (incl. Arabic articles), arabic.py, embedders, pipeline, CLI
   tenants/                   CUAD split, synthetic document generators, CLI
   retrieval/retriever.py     RLS + app filter + integrity check + audit
   answer/                    generators (Claude citations, extractive), router, cache, pricing, answer service
   ops/dashboard.py           static cost / latency report (runs as rag_ops)
 config/                      permissions.yaml, tenants.yaml, public_sources.yaml
 db/migrations/               001: schema, RLS, auth functions, audit log; 002: answer cache, metrics
-evals/                       answer eval: case builder, cases, runner, grader, judge
+evals/                       answer eval: case builder, cases, law_cases.yaml, runner, grader, judge
 tests/
-  unit/                      parsers, chunkers, permissions, tenant generator
+  unit/                      parsers, chunkers, Arabic, permissions, tenant generator, router, cache, eval grader
   leakage/                   adversarial suite, oracle, DB attack tests, audit tests
-  fixtures/                  fixture law (HTML) and a tiny PDF writer
+  fixtures/                  fixture laws (English and invented Arabic, HTML) and a tiny PDF writer
 ```
 
 ## License

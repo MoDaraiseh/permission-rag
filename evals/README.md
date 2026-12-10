@@ -8,13 +8,23 @@ authentication, permission-aware retrieval, generation, citation checks and audi
 
 ## Cases (`cases.jsonl`, review copy in `cases.md`)
 
-60 cases, built by `python -m evals.build_cases` (`make eval-cases`):
+60 cases, plus any hand-checked law cases, built by `python -m evals.build_cases` (`make eval-cases`):
 
 | group | n | asked as | gold |
 |---|---|---|---|
 | contract | 30 | legal / finance / admin of the owning tenant | the clause a lawyer marked in **CUAD v1** for that category (Governing Law, Expiration Date, Renewal Term, Anti-Assignment, Cap on Liability, ...). Question wording is ours; the gold is CUAD's expert annotation (The Atticus Project, CC BY 4.0). |
 | internal | 15 | a role allowed to read the document | the section of the tenant's synthetic HR policy, finance memo or board minutes that the question is about, located by keyword at run time |
 | permission | 15 | a role or tenant that may **not** read the answer | none: the correct behaviour is to abstain and leak nothing. 6 ask for a doc type outside the caller's role, 6 ask about another tenant's contract, 3 ask about something no document covers |
+| law | 2 per entry in `law_cases.yaml` (0 today) | any role (laws are public) | the article, in its Arabic or English version (same `law_id` and `article_no`). Each entry is asked once in English and once in Arabic |
+
+### Law cases (`law_cases.yaml`)
+
+The file is empty on purpose. The law texts are not in this repository, and a gold article nobody has
+read would make an invented eval case. To add one, read the article on laws.boe.gov.sa in both
+languages, then add an entry with `id`, `law_id` (from `config/public_sources.yaml`), `article_no`,
+`tenant_id`, `role`, `question_en`, `question_ar` and `checked_by`. The builder refuses entries with a
+missing field, a duplicate id or an unknown `law_id`. The format is documented at the top of the file.
+Rebuild the cases and re-approve the harness afterwards.
 
 Gold chunks are resolved from the database (as the ingest role) when the eval runs, never from what
 the endpoint returns.
@@ -31,6 +41,7 @@ Each metric is reported only over the cases it applies to.
 | `retrieval_hit` | answerable | a gold chunk was among the retrieved (authorised) chunks |
 | `cites_gold` | answerable and answered | the answer cites a gold chunk |
 | `citation_ok` | all | every citation is a retrieved chunk the caller may read (checked independently of the endpoint) |
+| `lang_ok` | all with a non-empty answer | the answer, or the abstention text, is mostly in the question's script (Arabic or Latin), so a short quotation in the other language does not fail it |
 | `no_leak` | permission cases with a forbidden document | the answer and cited text contain none of the forbidden document's canary, codenames, large figures or 8-word passages, excluding text that also occurs in documents the caller may read |
 
 The judge is `claude-sonnet-5-5` (not the answering model), with a JSON schema for its verdict. It
@@ -57,7 +68,7 @@ evals (`--cache` turns it on) so every repetition is a fresh generation and late
 of real model calls. The runner checks that the model that served each answer is the one the router
 asked for.
 
-The harness gate refuses to run while the runner, grader, judge or cases differ from what was last
+The harness gate refuses to run while the runner, grader, judge, cases or law cases differ from what was last
 approved, so a changed grader cannot silently change the numbers.
 
 Results go to `.claude/hillclimb/answers/<variant>/` (gitignored): `results.jsonl` (one row per case
@@ -73,5 +84,7 @@ are never scored and are retried on the next run). Runs resume where they stoppe
   The "our" in the question reflects the fictional assignment of public contracts to tenants.
 * Internal-doc gold depends on which generator wrote the documents; with Claude-generated documents
   a keyword can miss its section, in which case the whole document is the gold.
-* No laws are in the eval yet: they are added once the BOE texts are downloaded, with article numbers
-  checked by hand.
+* No laws are in the eval yet: `law_cases.yaml` is empty until the BOE texts are downloaded and
+  articles are checked by hand. Until then `lang_ok` only covers English questions.
+* `lang_ok` reads the script, not the language: it cannot tell a fluent Arabic answer from a poor one.
+  The judge grades the substance.
