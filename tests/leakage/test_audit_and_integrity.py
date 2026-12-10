@@ -52,7 +52,7 @@ def test_integrity_violation_returns_500_no_content_and_is_audited(db, client, s
 
     def leaky_search(conn, principal, qvec, model, k, doc_types=None):
         rows = real_search(conn, principal, qvec, model, k, doc_types)
-        return rows + [_chunk("tenant_gamma", ["admin"], "board_minutes")]
+        return [*rows, _chunk("tenant_gamma", ["admin"], "board_minutes")]
 
     monkeypatch.setattr(retriever_mod, "search", leaky_search)
     q = "integrity-probe"
@@ -72,10 +72,26 @@ def test_audit_log_is_append_only(super_conn):
 
 
 def test_app_cannot_misattribute_audit_rows(db):
-    """write_audit takes the principal from the DB request context, not from arguments."""
+    """write_audit takes the principal from the DB request context, addressed by the
+    secret token. A request_id (which clients see) is not enough to write a row."""
     with psycopg.connect(db.settings.dsn("app")) as conn:
         with pytest.raises(psycopg.errors.RaiseException):
             conn.execute("SELECT auth.write_audit(gen_random_uuid(), 'q', '{}', 'ok', '{}'::jsonb)")
+        conn.rollback()
+        _token, request_id, *_ = conn.execute("SELECT * FROM auth.begin_request(%s)",
+                                              (db.keys[Who("tenant_beta", "admin")],)).fetchone()
+        conn.commit()
+        with pytest.raises(psycopg.errors.RaiseException):
+            conn.execute("SELECT auth.write_audit(%s, 'forged', '{}', 'ok', '{}'::jsonb)", (request_id,))
+        conn.rollback()
+
+
+def test_invalid_key_costs_no_embedding(client, monkeypatch):
+    calls = []
+    retriever = client.app.state.retriever
+    monkeypatch.setattr(retriever.embedder, "embed_query", calls.append)
+    r = client.post("/v1/retrieve", json={"query": "x"}, headers={"Authorization": "Bearer rk_nope"})
+    assert r.status_code == 401 and calls == []
 
 
 def test_missing_or_bad_key_is_401(client):

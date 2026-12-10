@@ -26,7 +26,8 @@ log = logging.getLogger("permission_rag")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
-    pool = ConnectionPool(s.dsn("app"), min_size=1, max_size=10, configure=register_vector, open=True)
+    pool = ConnectionPool(s.dsn("app"), min_size=1, max_size=10, configure=register_vector,
+                          check=ConnectionPool.check_connection, open=True)
     app.state.retriever = Retriever(pool, get_embedder(s.embedder))
     try:
         yield

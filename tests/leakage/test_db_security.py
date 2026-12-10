@@ -59,7 +59,7 @@ def test_token_does_not_survive_transaction_on_pooled_connection(db, app_conn):
 def test_expired_token_sees_nothing(db, app_conn, super_conn):
     key = db.keys[Who("tenant_beta", "legal")]
     with app_conn.transaction():
-        token, request_id, *_ = app_conn.execute("SELECT * FROM auth.begin_request(%s)", (key,)).fetchone()
+        token, *_ = app_conn.execute("SELECT * FROM auth.begin_request(%s)", (key,)).fetchone()
         assert _count(app_conn) > 0
     super_conn.execute("UPDATE auth.request_context SET expires_at = now() - interval '1 second' WHERE token = %s",
                        (token,))
@@ -144,3 +144,19 @@ def test_unknown_role_in_allowed_roles_rejected(db):
             conn.execute("UPDATE documents SET allowed_roles = ARRAY['superuser'] "
                          "WHERE doc_id = (SELECT doc_id FROM documents LIMIT 1)")
         conn.rollback()
+
+
+def test_demoted_user_loses_access_on_next_query(db, app_conn, super_conn):
+    """Role is resolved live from `users`, not frozen when the request started."""
+    key = db.keys[Who("tenant_alpha", "admin")]
+    user_id = super_conn.execute("SELECT user_id FROM users WHERE api_key_sha256 = "
+                                 "encode(sha256(convert_to(%s,'UTF8')),'hex')", (key,)).fetchone()[0]
+    board = "SELECT count(*) FROM chunks WHERE doc_type = 'board_minutes'"
+    try:
+        with app_conn.transaction():
+            app_conn.execute("SELECT * FROM auth.begin_request(%s)", (key,))
+            assert app_conn.execute(board).fetchone()[0] > 0
+            super_conn.execute("UPDATE users SET role = 'employee' WHERE user_id = %s", (user_id,))
+            assert app_conn.execute(board).fetchone()[0] == 0
+    finally:
+        super_conn.execute("UPDATE users SET role = 'admin' WHERE user_id = %s", (user_id,))

@@ -197,7 +197,11 @@ BEGIN
     EXCEPTION WHEN invalid_text_representation THEN
         RETURN NULL;
     END;
-    SELECT c.* INTO rc FROM auth.request_context c
+    -- Tenant and role are read live from users, so deactivating or demoting
+    -- a user takes effect on that user's very next query.
+    SELECT c.token, c.request_id, c.user_id, u.tenant_id, u.role, c.created_at, c.expires_at
+      INTO rc
+      FROM auth.request_context c
       JOIN public.users u ON u.user_id = c.user_id AND u.active
      WHERE c.token = tok AND c.expires_at > now();
     IF NOT FOUND THEN RETURN NULL; END IF;
@@ -265,17 +269,20 @@ CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON public.audit_log
     FOR EACH STATEMENT EXECUTE FUNCTION public.audit_log_immutable();
 
 -- The principal recorded in the audit log comes from the DB-side request
--- context, not from the caller, so the app cannot misattribute a query.
+-- context, not from the caller, so the app cannot misattribute a query. The
+-- context is addressed by the secret token (never sent to HTTP clients), not
+-- by request_id (which is), so knowing a request_id is not enough to write
+-- audit rows in someone else's name.
 CREATE FUNCTION auth.write_audit(
-    p_request_id uuid, p_query text, p_chunk_ids text[], p_outcome text, p_detail jsonb
+    p_token uuid, p_query text, p_chunk_ids text[], p_outcome text, p_detail jsonb
 ) RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE rc auth.request_context%ROWTYPE; new_id bigint;
 BEGIN
-    SELECT * INTO rc FROM auth.request_context WHERE request_id = p_request_id;
+    SELECT * INTO rc FROM auth.request_context WHERE token = p_token;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'unknown request %', p_request_id;
+        RAISE EXCEPTION 'unknown request token';
     END IF;
     INSERT INTO public.audit_log (request_id, user_id, tenant_id, role, query,
                                   retrieved_chunk_ids, outcome, detail)
