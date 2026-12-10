@@ -27,6 +27,8 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+from app.answer.pricing import PRICES, cost_usd
+
 ROOT = Path(__file__).resolve().parent.parent
 FLOW = ROOT / ".claude" / "hillclimb" / "answers"
 STATE = FLOW / "_state.json"
@@ -44,8 +46,6 @@ METRICS = [
 ]
 PERF_FIELDS = [{"id": "latency_s", "label": "latency", "unit": "s"}, {"id": "cost_usd", "label": "cost", "unit": "$"},
                {"id": "in_tokens", "label": "in tok"}, {"id": "out_tokens", "label": "out tok"}]
-# USD per million tokens (first-party API). Cache writes 1.25x input, cache reads 0.1x input.
-PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
 
 
 # ----------------------------------------------------------------- harness gate
@@ -76,15 +76,6 @@ def check_harness(approve: bool) -> None:
 
 
 # ----------------------------------------------------------------- helpers
-def cost_usd(model: str | None, usage: dict | None) -> float:
-    if not model or not usage or model not in PRICES:
-        return 0.0
-    pin, pout = PRICES[model]
-    return (usage.get("input_tokens", 0) * pin + usage.get("output_tokens", 0) * pout
-            + usage.get("cache_creation_input_tokens", 0) * pin * 1.25
-            + usage.get("cache_read_input_tokens", 0) * pin * 0.1) / 1e6
-
-
 def wilson(k: float, n: int, z: float = 1.96) -> tuple[float, float]:
     if n == 0:
         return (0.0, 0.0)

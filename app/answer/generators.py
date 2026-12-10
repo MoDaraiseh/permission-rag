@@ -67,7 +67,7 @@ class Draft:
 class Answerer(Protocol):
     name: str
 
-    def answer(self, question: str, chunks: list[RetrievedChunk]) -> Draft: ...
+    def answer(self, question: str, chunks: list[RetrievedChunk], model: str | None = None) -> Draft: ...
 
 
 def abstain(generator: str, reason: str, **kw) -> Draft:
@@ -94,11 +94,14 @@ documents say; do not give your own legal opinion."""
 
 
 class ClaudeAnswerer:
+    """`model` is the default; the router can pick another per call (`answer(..., model=)`)."""
+
+    name = "claude"
+
     def __init__(self, model: str, effort: str = "medium", timeout_s: float = 90.0) -> None:
         self.model = model
         self.effort = effort
         self.timeout_s = timeout_s
-        self.name = f"claude:{model}"
         self._client = None
 
     @property
@@ -125,11 +128,11 @@ class ClaudeAnswerer:
         content.append({"type": "text", "text": f"Question: {question}"})
         return content
 
-    def answer(self, question: str, chunks: list[RetrievedChunk]) -> Draft:
+    def answer(self, question: str, chunks: list[RetrievedChunk], model: str | None = None) -> Draft:
         if not chunks:
             return abstain(self.name, "no_authorised_sources")
         response = self.client.beta.messages.create(
-            model=self.model,
+            model=model or self.model,
             max_tokens=16000,
             system=SYSTEM_PROMPT,
             output_config={"effort": self.effort},
@@ -186,7 +189,8 @@ class ExtractiveAnswerer:
         self.min_overlap = min_overlap
         self.max_sentences = max_sentences
 
-    def answer(self, question: str, chunks: list[RetrievedChunk]) -> Draft:
+    def answer(self, question: str, chunks: list[RetrievedChunk], model: str | None = None) -> Draft:
+        # `model` is accepted for interface compatibility and ignored: there is no model.
         q = _terms(question)
         if not chunks or not q:
             return abstain(self.name, "no_authorised_sources" if not chunks else "empty_question")
