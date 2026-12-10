@@ -134,7 +134,7 @@ def test_forged_citation_returns_500_and_is_audited(db, client, super_conn, monk
     class Forger:
         name = "forger"
 
-        def answer(self, question, chunks):
+        def answer(self, question, chunks, model=None):
             assert chunks, "expected retrieved chunks"
             return Draft(True, [Segment("Tenant beta pays SAR 9m.", [Citation(0, 0, 1, "SAR 9,000,000")])], self.name)
 

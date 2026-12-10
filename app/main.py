@@ -16,10 +16,13 @@ from pgvector.psycopg import register_vector
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.answer.cache import AnswerCache
 from app.answer.generators import chunk_title, get_answerer
+from app.answer.router import get_router
 from app.answer.service import AnswerService
 from app.config import get_settings
 from app.ingest.embedders import get_embedder
+from app.permissions import load_matrix
 from app.retrieval.retriever import AuthenticationError, IntegrityViolation, Retriever
 
 log = logging.getLogger("permission_rag")
@@ -31,14 +34,20 @@ async def lifespan(app: FastAPI):
     pool = ConnectionPool(s.dsn("app"), min_size=1, max_size=10, configure=register_vector,
                           check=ConnectionPool.check_connection, open=True)
     app.state.retriever = Retriever(pool, get_embedder(s.embedder))
-    app.state.answers = AnswerService(app.state.retriever, get_answerer(s.answer_generator, s.claude_model))
+    # Routing only applies to a generator with models to choose between.
+    router = get_router(s.router, s.claude_model, s.route_simple_model, s.route_complex_model) \
+        if s.answer_generator == "claude" else None
+    cache = AnswerCache(load_matrix(s.permissions_file).version, s.cache_min_similarity, s.cache_ttl_seconds) \
+        if s.answer_cache else None
+    app.state.answers = AnswerService(app.state.retriever, get_answerer(s.answer_generator, s.claude_model),
+                                      router, cache)
     try:
         yield
     finally:
         pool.close()
 
 
-app = FastAPI(title="permission-rag", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="permission-rag", version="0.3.0", lifespan=lifespan)
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -97,6 +106,12 @@ class CitationOut(BaseModel):
     cited_text: list[str]
 
 
+class RouteOut(BaseModel):
+    model: str | None
+    rule: str
+    tier: str
+
+
 class AnswerResponse(BaseModel):
     request_id: str
     principal: PrincipalOut
@@ -108,6 +123,8 @@ class AnswerResponse(BaseModel):
     model: str | None
     stop_reason: str | None
     usage: dict
+    route: RouteOut
+    cache_hit: bool
     retrieved_chunk_ids: list[str]
 
 
@@ -180,5 +197,7 @@ def answer(body: AnswerRequest, request: Request, key: Annotated[str, Depends(ap
         model=d.model,
         stop_reason=d.stop_reason,
         usage=d.usage,
+        route=RouteOut(model=a.route.model, rule=a.route.rule, tier=a.route.tier),
+        cache_hit=a.cache_hit,
         retrieved_chunk_ids=[c.chunk_id for c in a.retrieved],
     )
