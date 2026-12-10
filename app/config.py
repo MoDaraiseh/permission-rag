@@ -22,6 +22,8 @@ class Settings(BaseSettings):
 
     embedder: str = "bge-m3"
     claude_model: str = "claude-opus-5-5"
+    # claude: grounded answers with native citations; extractive: offline, deterministic (tests, CI).
+    answer_generator: str = "claude"
 
     permissions_file: Path = ROOT / "config" / "permissions.yaml"
     tenants_file: Path = ROOT / "config" / "tenants.yaml"

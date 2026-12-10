@@ -16,6 +16,8 @@ from pgvector.psycopg import register_vector
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.answer.generators import chunk_title, get_answerer
+from app.answer.service import AnswerService
 from app.config import get_settings
 from app.ingest.embedders import get_embedder
 from app.retrieval.retriever import AuthenticationError, IntegrityViolation, Retriever
@@ -29,13 +31,14 @@ async def lifespan(app: FastAPI):
     pool = ConnectionPool(s.dsn("app"), min_size=1, max_size=10, configure=register_vector,
                           check=ConnectionPool.check_connection, open=True)
     app.state.retriever = Retriever(pool, get_embedder(s.embedder))
+    app.state.answers = AnswerService(app.state.retriever, get_answerer(s.answer_generator, s.claude_model))
     try:
         yield
     finally:
         pool.close()
 
 
-app = FastAPI(title="permission-rag", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="permission-rag", version="0.2.0", lifespan=lifespan)
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -71,6 +74,39 @@ class ChunkOut(BaseModel):
     score: float
     content: str
     title: str | None = None
+
+
+class AnswerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=8, ge=1, le=20)
+    doc_types: list[str] | None = Field(default=None, max_length=10)
+
+
+class CitationOut(BaseModel):
+    n: int
+    chunk_id: str
+    doc_id: str
+    title: str
+    doc_type: str
+    source: str
+    synthetic: bool
+    article_no: str | None
+    section_ref: str | None
+    cited_text: list[str]
+
+
+class AnswerResponse(BaseModel):
+    request_id: str
+    principal: PrincipalOut
+    answerable: bool
+    answer: str
+    citations: list[CitationOut]
+    abstain_reason: str | None
+    generator: str
+    model: str | None
+    retrieved_chunk_ids: list[str]
 
 
 class RetrieveResponse(BaseModel):
@@ -111,4 +147,34 @@ def retrieve(body: RetrieveRequest, request: Request, key: Annotated[str, Depend
                          section_ref=c.section_ref, score=c.score, content=c.content,
                          title=(c.metadata or {}).get("title"))
                 for c in result.chunks],
+    )
+
+
+@app.post("/v1/answer", response_model=AnswerResponse)
+def answer(body: AnswerRequest, request: Request, key: Annotated[str, Depends(api_key)]) -> AnswerResponse:
+    try:
+        a = request.app.state.answers.answer(key, body.question, body.top_k, body.doc_types)
+    except AuthenticationError:
+        raise HTTPException(401, "invalid API key", headers={"WWW-Authenticate": "Bearer"}) from None
+    except IntegrityViolation:
+        log.critical("answer integrity violation; request aborted")
+        raise HTTPException(500, "answer integrity check failed; nothing returned") from None
+    except Exception:
+        log.exception("answer generation failed")
+        raise HTTPException(502, "answer generation failed") from None
+    p, d = a.principal, a.draft
+    return AnswerResponse(
+        request_id=str(a.request_id),
+        principal=PrincipalOut(user_id=p.user_id, tenant_id=p.tenant_id, role=p.role),
+        answerable=d.answerable,
+        answer=a.text if d.answerable else "The documents you have access to do not answer this question.",
+        citations=[CitationOut(n=s.n, chunk_id=s.chunk.chunk_id, doc_id=s.chunk.doc_id, title=chunk_title(s.chunk),
+                               doc_type=s.chunk.doc_type, source=s.chunk.source, synthetic=s.chunk.synthetic,
+                               article_no=s.chunk.article_no, section_ref=s.chunk.section_ref,
+                               cited_text=s.cited_texts)
+                   for s in a.sources],
+        abstain_reason=d.reason,
+        generator=d.generator,
+        model=d.model,
+        retrieved_chunk_ids=[c.chunk_id for c in a.retrieved],
     )

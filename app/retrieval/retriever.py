@@ -57,6 +57,9 @@ class RetrievalResult:
     request_id: uuid.UUID
     principal: Principal
     chunks: list[RetrievedChunk]
+    # Secret request token: lets later stages of the same request (answer generation)
+    # write audit rows under the DB-resolved principal. Never sent to clients.
+    token: uuid.UUID | None = field(repr=False, default=None)
 
 
 # The app-level filter. Mirrors the RLS policy in db/migrations/001_schema.sql
@@ -130,14 +133,28 @@ class Retriever:
                     chunks = search(conn, principal, qvec, self.embedder.name, top_k, doc_types)
                     verify(principal, chunks, doc_types)
                     self._audit(conn, token, query, [c.chunk_id for c in chunks], "ok",
-                                {"top_k": top_k, "doc_types": doc_types, "model": self.embedder.name})
+                                {"stage": "retrieve", "top_k": top_k, "doc_types": doc_types,
+                                 "model": self.embedder.name})
             except IntegrityViolation as exc:
                 self._audit_failure(conn, token, query, "integrity_violation", {"error": str(exc)})
                 raise
             except Exception as exc:
                 self._audit_failure(conn, token, query, "error", {"error": type(exc).__name__})
                 raise
-        return RetrievalResult(request_id, principal, chunks)
+        return RetrievalResult(request_id, principal, chunks, token)
+
+    def audit(self, token: uuid.UUID, query: str, chunk_ids: list[str], outcome: str, detail: dict) -> None:
+        """Write an audit row for a later stage of a request; raises if it cannot be written."""
+        with self.pool.connection() as conn, conn.transaction():
+            self._audit(conn, token, query, chunk_ids, outcome, detail)
+
+    def audit_safely(self, token: uuid.UUID, query: str, chunk_ids: list[str], outcome: str,
+                     detail: dict) -> None:
+        """Audit a failure without masking the original error."""
+        try:
+            self.audit(token, query, chunk_ids, outcome, detail)
+        except Exception:
+            log.exception("could not write %s audit row", outcome)
 
     @staticmethod
     def _audit(conn: psycopg.Connection, token: uuid.UUID, query: str, chunk_ids: list[str],
