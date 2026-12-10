@@ -1,6 +1,6 @@
 [project]
 name = "permission-rag"
-version = "0.1.0"
+version = "0.4.0"
 description = "Permission-aware, multi-tenant RAG compliance assistant (portfolio project)"
 readme = "README.md"
 license = "MIT"

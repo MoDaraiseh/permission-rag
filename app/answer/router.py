@@ -21,7 +21,7 @@ records the route of every case).
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 
 from app.ingest.arabic import match_key
 from app.permissions import PUBLIC_TENANT
@@ -61,9 +61,6 @@ class Route:
     rule: str
     tier: str  # "simple" | "complex" | "fixed" | "none"
     features: dict = field(default_factory=dict)
-
-    def as_dict(self) -> dict:
-        return asdict(self)
 
 
 def features(question: str, chunks: list[RetrievedChunk], top_n: int) -> dict:

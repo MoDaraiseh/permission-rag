@@ -1,0 +1,9 @@
+# Normalize text files to LF in the repository
+* text=auto
+# Shell, SQL and Makefile must keep LF on every checkout
+*.sh text eol=lf
+*.sql text eol=lf
+Makefile text eol=lf
+# Binary assets
+*.png binary
+*.pdf binary

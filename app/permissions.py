@@ -7,7 +7,6 @@ the leakage tests check all three agree.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -50,11 +49,6 @@ def load_matrix(path: Path | None = None) -> PermissionMatrix:
         if unknown or not rs:
             raise ValueError(f"doc_type {dt!r}: bad roles {sorted(unknown) or '[]'}")
     return PermissionMatrix(int(raw["permissions_version"]), roles, doc_types)
-
-
-@lru_cache
-def get_matrix() -> PermissionMatrix:
-    return load_matrix()
 
 
 def is_authorized(principal: Principal, chunk_tenant_id: str, chunk_allowed_roles: list[str]) -> bool:

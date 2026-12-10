@@ -25,3 +25,14 @@ hf_cache/
 
 # eval outputs (results, transcripts, reports, harness approval)
 .claude/hillclimb/
+
+# Claude Code: personal settings stay local
+.claude/settings.local.json
+
+# Coverage, editors, OS
+.coverage
+htmlcov/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
