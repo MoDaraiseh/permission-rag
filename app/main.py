@@ -106,6 +106,8 @@ class AnswerResponse(BaseModel):
     abstain_reason: str | None
     generator: str
     model: str | None
+    stop_reason: str | None
+    usage: dict
     retrieved_chunk_ids: list[str]
 
 
@@ -176,5 +178,7 @@ def answer(body: AnswerRequest, request: Request, key: Annotated[str, Depends(ap
         abstain_reason=d.reason,
         generator=d.generator,
         model=d.model,
+        stop_reason=d.stop_reason,
+        usage=d.usage,
         retrieved_chunk_ids=[c.chunk_id for c in a.retrieved],
     )
