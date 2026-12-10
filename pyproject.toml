@@ -3,6 +3,7 @@ name = "permission-rag"
 version = "0.1.0"
 description = "Permission-aware, multi-tenant RAG compliance assistant (portfolio project)"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11,<3.12"
 
 [tool.pytest.ini_options]

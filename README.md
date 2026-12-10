@@ -356,3 +356,8 @@ tests/
   leakage/                   adversarial suite, oracle, DB attack tests, audit tests
   fixtures/                  fixture law (HTML) and a tiny PDF writer
 ```
+
+## License
+
+Code is released under the [MIT License](LICENSE). The MIT License covers this repository's code only. Laws and CUAD
+contracts keep their own terms (see [Data provenance](#data-provenance)).
