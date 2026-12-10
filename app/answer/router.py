@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 
+from app.ingest.arabic import match_key
 from app.permissions import PUBLIC_TENANT
 from app.retrieval.retriever import RetrievedChunk
 
@@ -32,9 +33,17 @@ _REASONING = re.compile(
     r"pros and cons|what happens if|what would happen)\b",
     re.IGNORECASE,
 )
+# Arabic: compare / difference / why / explain / clarify / analyse / what happens if / conflict.
+# Matched on match_key() text (alef and ta marbuta folded), as whole words with an optional و prefix.
+_REASONING_AR = re.compile(
+    r"(?:^|\s)و?(قارن|مقارنه|الفرق|فرق|يختلف|تختلف|لماذا|اشرح|وضح|فسر|حلل|تحليل|ماذا يحدث|ما الذي يحدث|تعارض|يتعارض)"
+    r"(?=\s|$|[؟?،,.])"
+)
 _ENUMERATION = re.compile(r"(?:^|\s)(?:\(?[1-9][.)]|\([a-z]\))\s", re.IGNORECASE)
 _JOINED_QUESTION = re.compile(r"[;,]?\s+and\s+(?:what|when|who|how|which|where|is|are|does|do|can)\b",
                               re.IGNORECASE)
+# "... وما ..." / "... ومتى ..." / "... وهل ..." / "... وكم ..." : a second question joined by و.
+_JOINED_QUESTION_AR = re.compile(r"(?:^|\s)و(?:ما|ماذا|متي|من|كيف|كم|هل|اين|لماذا)(?=\s)")
 
 
 @dataclass(frozen=True)
@@ -59,12 +68,14 @@ class Route:
 
 def features(question: str, chunks: list[RetrievedChunk], top_n: int) -> dict:
     top = chunks[:top_n]
+    key = match_key(question)
     return {
         "words": len(question.split()),
-        "question_marks": question.count("?"),
+        "question_marks": question.count("?") + question.count("؟"),
         "enumerated": bool(_ENUMERATION.search(question)) and len(_ENUMERATION.findall(question)) >= 2,
-        "joined_question": bool(_JOINED_QUESTION.search(question)),
-        "reasoning_terms": sorted({m.group(0).lower() for m in _REASONING.finditer(question)}),
+        "joined_question": bool(_JOINED_QUESTION.search(question) or _JOINED_QUESTION_AR.search(key)),
+        "reasoning_terms": sorted({m.group(0).lower() for m in _REASONING.finditer(question)}
+                                  | {m.group(1) for m in _REASONING_AR.finditer(key)}),
         "top_docs": len({c.doc_id for c in top}),
         "top_has_law": any(c.tenant_id == PUBLIC_TENANT for c in top),
         "top_has_private": any(c.tenant_id != PUBLIC_TENANT for c in top),

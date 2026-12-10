@@ -27,6 +27,11 @@ from app.retrieval.retriever import AuthenticationError, IntegrityViolation, Ret
 
 log = logging.getLogger("permission_rag")
 
+NO_ANSWER = {
+    "en": "The documents you have access to do not answer this question.",
+    "ar": "لا تتضمن المستندات المتاحة لك إجابة عن هذا السؤال.",
+}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -47,7 +52,7 @@ async def lifespan(app: FastAPI):
         pool.close()
 
 
-app = FastAPI(title="permission-rag", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="permission-rag", version="0.4.0", lifespan=lifespan)
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -83,6 +88,7 @@ class ChunkOut(BaseModel):
     score: float
     content: str
     title: str | None = None
+    lang: str = "en"
 
 
 class AnswerRequest(BaseModel):
@@ -103,6 +109,7 @@ class CitationOut(BaseModel):
     synthetic: bool
     article_no: str | None
     section_ref: str | None
+    lang: str
     cited_text: list[str]
 
 
@@ -116,6 +123,7 @@ class AnswerResponse(BaseModel):
     request_id: str
     principal: PrincipalOut
     answerable: bool
+    lang: str
     answer: str
     citations: list[CitationOut]
     abstain_reason: str | None
@@ -164,7 +172,7 @@ def retrieve(body: RetrieveRequest, request: Request, key: Annotated[str, Depend
         chunks=[ChunkOut(chunk_id=c.chunk_id, doc_id=c.doc_id, tenant_id=c.tenant_id, source=c.source,
                          doc_type=c.doc_type, synthetic=c.synthetic, article_no=c.article_no,
                          section_ref=c.section_ref, score=c.score, content=c.content,
-                         title=(c.metadata or {}).get("title"))
+                         title=(c.metadata or {}).get("title"), lang=c.lang)
                 for c in result.chunks],
     )
 
@@ -186,11 +194,12 @@ def answer(body: AnswerRequest, request: Request, key: Annotated[str, Depends(ap
         request_id=str(a.request_id),
         principal=PrincipalOut(user_id=p.user_id, tenant_id=p.tenant_id, role=p.role),
         answerable=d.answerable,
-        answer=a.text if d.answerable else "The documents you have access to do not answer this question.",
+        lang=a.lang,
+        answer=a.text if d.answerable else NO_ANSWER.get(a.lang, NO_ANSWER["en"]),
         citations=[CitationOut(n=s.n, chunk_id=s.chunk.chunk_id, doc_id=s.chunk.doc_id, title=chunk_title(s.chunk),
                                doc_type=s.chunk.doc_type, source=s.chunk.source, synthetic=s.chunk.synthetic,
                                article_no=s.chunk.article_no, section_ref=s.chunk.section_ref,
-                               cited_text=s.cited_texts)
+                               lang=s.chunk.lang, cited_text=s.cited_texts)
                    for s in a.sources],
         abstain_reason=d.reason,
         generator=d.generator,

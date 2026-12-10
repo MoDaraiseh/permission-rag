@@ -54,6 +54,7 @@ class RetrievedChunk:
     score: float
     metadata: dict = field(default_factory=dict)
     permissions_version: int | None = None
+    lang: str = "en"
 
 
 @dataclass
@@ -78,7 +79,7 @@ APP_FILTER = "(tenant_id = %(public)s OR tenant_id = %(tenant_id)s) AND %(role)s
 SEARCH_SQL = f"""
 SELECT chunk_id, doc_id, tenant_id, allowed_roles, source, doc_type, synthetic,
        article_no, section_ref, content, 1 - (embedding <=> %(qvec)s) AS score, metadata,
-       permissions_version
+       permissions_version, lang
   FROM chunks
  WHERE {APP_FILTER}
    AND embedding_model = %(model)s
@@ -100,7 +101,8 @@ def search(conn: psycopg.Connection, principal: Principal, qvec: np.ndarray, mod
             "public": PUBLIC_TENANT, "tenant_id": principal.tenant_id, "role": principal.role,
             "qvec": qvec, "model": model, "k": k, "doc_types": doc_types,
         })
-        return [RetrievedChunk(*row[:10], score=float(row[10]), metadata=row[11], permissions_version=row[12])
+        return [RetrievedChunk(*row[:10], score=float(row[10]), metadata=row[11], permissions_version=row[12],
+                               lang=row[13])
                 for row in cur.fetchall()]
 
 

@@ -17,11 +17,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from app.ingest.arabic import match_key
 from app.retrieval.retriever import RetrievedChunk
 
 ABSTAIN_MARKER = "INSUFFICIENT_EVIDENCE"
 
-_SENT_RE = re.compile(r"(?<=[.;!?])\s+(?=[\"'(\[A-Z0-9])|\n+")
+# Sentence ends: . ; ! ? and the Arabic ؛ ؟, followed by a capital, digit, quote,
+# bracket or an Arabic letter / Arabic-Indic digit.
+_SENT_RE = re.compile(r"(?<=[.;!?؛؟])\s+(?=[\"'(\[A-Z0-9\u0621-\u064A\u0660-\u0669])|\n+")
 
 
 def split_blocks(text: str) -> list[str]:
@@ -32,10 +35,11 @@ def split_blocks(text: str) -> list[str]:
 
 def chunk_title(c: RetrievedChunk) -> str:
     title = (c.metadata or {}).get("title") or c.doc_id
+    article, section = ("المادة", "القسم") if c.lang == "ar" else ("Article", "section")
     if c.article_no:
-        return f"{title}, Article {c.article_no}"
+        return f"{title}، {article} {c.article_no}" if c.lang == "ar" else f"{title}, {article} {c.article_no}"
     if c.section_ref:
-        return f"{title}, section {c.section_ref}"
+        return f"{title}, {section} {c.section_ref}"
     return title
 
 
@@ -81,7 +85,12 @@ results: excerpts from Saudi laws and from the company's own contracts and inter
 is authorised to read every search result you are given, and nothing else exists for this question.
 
 Answer only from the search results. Every factual statement must be supported by them; do not add \
-facts from general knowledge, even well-known ones. If the search results do not contain enough to \
+facts from general knowledge, even well-known ones.
+
+Write the answer in the language of the question: Arabic for an Arabic question, English for an English \
+one, whatever the language of the search results. Laws may be given in Arabic (the authoritative text) \
+and in English translation, with the same article numbers; when both say the same thing, cite the \
+Arabic text, and you may also cite the English translation. If the search results do not contain enough to \
 answer, reply with exactly INSUFFICIENT_EVIDENCE and nothing else. If they answer only part of the \
 question, answer that part and say plainly what the documents do not cover.
 
@@ -173,11 +182,24 @@ class ClaudeAnswerer:
 _STOP = set("""a an and are as at be by can do does for from has have how i in is it its may of on or our
 the their there this to under us we what when where which who whom why will with within would you your
 company contract agreement policy document documents according tell me please""".split())
-_WORD = re.compile(r"[a-z0-9]+")
+# Arabic stop words in match_key() form, without the definite article.
+_STOP_AR = set("""ما ماذا هي هو هل كم كيف متي اين من في علي الي عن او ان هذا هذه ذلك تلك التي الذي
+وفق وفقا لدي لدينا عند مع كان يكون اي حسب نظام ماده عقد سياسه وثيقه""".split())
+_WORD = re.compile(r"\w+")
+_AL = re.compile(r"^(?:و|ف|ب|ك|ل)?ال")
 
 
 def _terms(text: str) -> set[str]:
-    return {w for w in _WORD.findall(text.lower()) if len(w) > 2 and w not in _STOP}
+    out = set()
+    for w in _WORD.findall(match_key(text.lower())):
+        if w.isascii():
+            if len(w) > 2 and w not in _STOP:
+                out.add(w)
+            continue
+        w = _AL.sub("", w)  # prefixes + definite article: "والأجر" -> "اجر"
+        if len(w) > 2 and w not in _STOP_AR:
+            out.add(w)
+    return out
 
 
 class ExtractiveAnswerer:

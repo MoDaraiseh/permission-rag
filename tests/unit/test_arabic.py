@@ -91,3 +91,68 @@ def test_arabic_only_filename_gets_a_stable_doc_id(tmp_path: Path):
     doc = SourceDoc(tmp_path / "نظام_مجهول.html", "public", "law", "t", "s", False, lang="ar")
     assert doc.doc_id.startswith("public:law:doc-") and doc.doc_id == SourceDoc(
         tmp_path / "نظام_مجهول.html", "public", "law", "t", "s", False).doc_id
+
+
+# ----------------------------------------------------------------- answering
+def _ar_chunk(cid: str, content: str, article_no: str | None = "2"):
+    from app.retrieval.retriever import RetrievedChunk
+
+    return RetrievedChunk(cid, cid.split("#")[0], "public", ["employee"], "s", "law", False, article_no, None,
+                          content, 0.9, {"title": "نظام العمل"}, permissions_version=1, lang="ar")
+
+
+def test_arabic_sentences_are_citable_blocks():
+    from app.answer.generators import split_blocks
+
+    assert split_blocks("مدة التجربة تسعون يوما؛ ويجوز تمديدها. Then English. ثم عربي؟ نعم") == [
+        "مدة التجربة تسعون يوما؛", "ويجوز تمديدها.", "Then English.", "ثم عربي؟", "نعم"]
+
+
+def test_arabic_citation_title():
+    from app.answer.generators import chunk_title
+
+    assert chunk_title(_ar_chunk("public:law:labor-law-ar#0002", "x")) == "نظام العمل، المادة 2"
+
+
+def test_extractive_answers_arabic_questions_from_arabic_text():
+    from app.answer.generators import ExtractiveAnswerer
+    from app.answer.service import verify_citations
+
+    chunks = [_ar_chunk("public:law:labor-law-ar#0002",
+                        "نظام العمل — المادة 2\nفترة التجربة: يجوز وضع العامل تحت التجربة مدة لا تزيد على تسعين يوما.")]
+    d = ExtractiveAnswerer().answer("ما مدة التجربة للعامل؟", chunks)
+    assert d.answerable and "تسعين يوما" in d.segments[0].text
+    verify_citations(d, chunks)
+    assert not ExtractiveAnswerer().answer("ما مدة التجربة للعامل؟", [
+        _ar_chunk("public:law:labor-law-en#0002", "Article 2\nProbation may not exceed ninety days.")]).answerable
+
+
+def test_system_prompt_asks_for_the_question_language_and_arabic_citations():
+    from app.answer.generators import SYSTEM_PROMPT
+
+    assert "language of the question" in SYSTEM_PROMPT and "authoritative" in SYSTEM_PROMPT
+
+
+def test_cache_namespace_includes_the_answer_language():
+    from app.answer.generators import ExtractiveAnswerer
+    from app.answer.router import Route
+    from app.answer.service import AnswerService
+
+    svc = AnswerService(retriever=None, answerer=ExtractiveAnswerer())
+    route = Route("m", "simple", "simple", {})
+    assert svc._route_key(route, "ar") != svc._route_key(route, "en")
+
+
+@pytest.mark.parametrize(("question", "rule"), [
+    ("ما مدة التجربة في نظام العمل؟", "simple"),
+    ("قارن بين حقوق الإنهاء للطرفين.", "reasoning"),
+    ("لماذا يجوز للمورد تعليق التسليم؟", "reasoning"),
+    ("اشرح شرط الحصرية", "reasoning"),
+    ("ما الذي يحدث إذا تأخر العميل في الدفع؟", "reasoning"),
+    ("ما مدة العقد؟ وهل يتجدد تلقائيا؟", "multi_part"),
+    ("ما مدة العقد وما فترة الإشعار؟", "multi_part"),
+])
+def test_arabic_routing(question, rule):
+    from app.answer.router import RuleRouter
+
+    assert RuleRouter().route(question, [_ar_chunk("public:law:labor-law-ar#0002", "x")]).rule == rule

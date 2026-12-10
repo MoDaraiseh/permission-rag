@@ -33,6 +33,7 @@ from app.answer.cache import AnswerCache, CacheHit, evidence_fingerprint
 from app.answer.generators import Answerer, Draft, split_blocks
 from app.answer.pricing import cost_usd
 from app.answer.router import Route
+from app.ingest.arabic import detect_lang
 from app.permissions import Principal
 from app.retrieval.retriever import IntegrityViolation, RetrievedChunk, Retriever
 
@@ -63,6 +64,7 @@ class Answer:
     route: Route | None = None
     cache_hit: bool = False
     latency_ms: float = 0.0
+    lang: str = "en"  # language of the question, which the answer is written in
 
 
 def verify_citations(draft: Draft, chunks: list[RetrievedChunk]) -> None:
@@ -114,18 +116,21 @@ class AnswerService:
             return Route(getattr(self.answerer, "model", None) or self.answerer.name, "default", "fixed", {})
         return self.router.route(question, chunks)
 
-    def _route_key(self, route: Route) -> str:
-        """Cache namespace: a draft is only reused for the same generator and requested model."""
-        return f"{self.answerer.name}:{route.model}"
+    def _route_key(self, route: Route, lang: str) -> str:
+        """Cache namespace: a draft is only reused for the same generator, requested model and
+        answer language (an Arabic and an English question can be near-identical in embedding
+        space and retrieve the same evidence, but must not share an answer)."""
+        return f"{self.answerer.name}:{route.model}:{lang}"
 
     def answer(self, api_key: str, question: str, top_k: int = 8,
                doc_types: list[str] | None = None) -> Answer:
         t0 = time.perf_counter()
         result = self.retriever.retrieve(api_key, question, top_k, doc_types)  # audited (stage: retrieve)
         chunks = result.chunks
+        lang = detect_lang(question)
         route = self._route(question, chunks)
         route_info = {"model": route.model, "rule": route.rule, "tier": route.tier}
-        base = {"stage": "answer", "generator": self.answerer.name, "route": route_info}
+        base = {"stage": "answer", "generator": self.answerer.name, "route": route_info, "lang": lang}
         metrics = {"endpoint": "answer", "generator": self.answerer.name, "route_rule": route.rule,
                    "model": route.model, "retrieval_ms": round(result.retrieval_ms, 1)}
         retrieved_ids = [c.chunk_id for c in chunks]
@@ -134,7 +139,7 @@ class AnswerService:
         try:
             evidence = self._evidence(chunks)
             if evidence is not None:
-                hit = self._lookup(result, route, evidence)
+                hit = self._lookup(result, self._route_key(route, lang), evidence)
             if hit is not None:
                 draft = hit.draft
             else:
@@ -155,7 +160,7 @@ class AnswerService:
             self._record_safely(result, t0, {**metrics, "outcome": "error", "generation_ms": round(gen_ms, 1)})
             raise
         if hit is None and evidence is not None:
-            self._store(result, route, evidence, question, draft)
+            self._store(result, self._route_key(route, lang), evidence, question, draft)
         text, sources = render(draft, chunks)
         usage = {} if hit is not None else draft.usage  # a hit spends no tokens
         # Fail closed: if this audit row cannot be written, the answer is not returned.
@@ -178,28 +183,26 @@ class AnswerService:
             draft = Draft(draft.answerable, draft.segments, draft.generator, draft.model, draft.reason,
                           {}, draft.stop_reason)
         return Answer(result.request_id, result.principal, draft, text, sources, chunks, route,
-                      hit is not None, latency_ms)
+                      hit is not None, latency_ms, lang)
 
     # ------------------------------------------------------------- cache
     def _evidence(self, chunks: list[RetrievedChunk]) -> str | None:
         # Nothing to cache without evidence: the answerer abstains without a model call.
         return evidence_fingerprint(chunks) if self.cache is not None and chunks else None
 
-    def _lookup(self, result, route: Route, evidence: str) -> CacheHit | None:
+    def _lookup(self, result, route_key: str, evidence: str) -> CacheHit | None:
         """A failed lookup is a miss: it can only cost a model call, never expose anything."""
         try:
             with self.retriever.as_principal(result.token) as conn:
-                return self.cache.lookup(conn, self._route_key(route), result.embedding_model, evidence,
-                                         result.qvec)
+                return self.cache.lookup(conn, route_key, result.embedding_model, evidence, result.qvec)
         except Exception:
             log.exception("answer cache lookup failed; treating as a miss")
             return None
 
-    def _store(self, result, route: Route, evidence: str, question: str, draft: Draft) -> None:
+    def _store(self, result, route_key: str, evidence: str, question: str, draft: Draft) -> None:
         try:
             with self.retriever.as_principal(result.token) as conn:
-                self.cache.store(conn, self._route_key(route), result.embedding_model, evidence, question,
-                                 result.qvec, draft)
+                self.cache.store(conn, route_key, result.embedding_model, evidence, question, result.qvec, draft)
         except Exception:
             log.exception("answer cache store failed; answer is returned uncached")
 
