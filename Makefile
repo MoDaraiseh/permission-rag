@@ -1,7 +1,7 @@
 PY ?= .venv/bin/python
 
 .PHONY: help setup setup-embed db-up db-down bootstrap generate users ingest stats api lint test test-leakage test-live \
-        eval-cases eval eval-offline
+        eval-cases eval eval-offline dashboard
 
 help:             ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -39,3 +39,5 @@ eval:             ## answer eval: Claude answers + Sonnet judge (paid; needs an 
 	$(PY) -m evals.run
 eval-offline:     ## answer eval with the extractive generator and no judge (free, programmatic metrics)
 	$(PY) -m evals.run --generator extractive --no-judge --variant v1
+dashboard:        ## cost / latency report from request_metrics (as rag_ops) -> reports/dashboard.html
+	$(PY) -m app.ops.dashboard
