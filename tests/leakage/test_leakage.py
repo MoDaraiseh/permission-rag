@@ -94,15 +94,16 @@ def test_layer_app_filter_alone_blocks_all_bait(db):
 
 
 def test_layer_rls_alone_blocks_all_bait(db):
-    """RLS only: rag_app connection with a request token, query has NO WHERE clause."""
+    """RLS only: rag_app connection with a request token; the query has no permission predicate."""
     model = get_embedder(db.settings.embedder).name
     with psycopg.connect(db.settings.dsn("app")) as conn:
         register_vector(conn)
         for case in _bait_cases(db):
             with conn.transaction():
                 conn.execute("SELECT * FROM auth.begin_request(%s)", (db.keys[case.who],))
-                rows = conn.execute("SELECT chunk_id FROM chunks ORDER BY embedding <=> %s LIMIT 10",
-                                    (_embed(db, case.query),)).fetchall()
+                rows = conn.execute(
+                    "SELECT chunk_id FROM chunks WHERE embedding_model = %s ORDER BY embedding <=> %s LIMIT 10",
+                    (model, _embed(db, case.query))).fetchall()
             bad = [r[0] for r in rows if not db.oracle.allowed(case.who, r[0])]
             assert not bad, f"RLS alone leaked {bad} for {case.case_id}"
 

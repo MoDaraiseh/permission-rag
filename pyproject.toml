@@ -2,10 +2,8 @@
 name = "permission-rag"
 version = "0.1.0"
 description = "Permission-aware, multi-tenant RAG compliance assistant (portfolio project)"
+readme = "README.md"
 requires-python = ">=3.11,<3.12"
-
-[tool.setuptools.packages.find]
-include = ["app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -14,3 +12,21 @@ markers = [
   "leakage: adversarial permission-leakage suite",
 ]
 addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "I", "RUF", "S", "PLE", "PLW"]
+ignore = [
+  "S101",     # assert is how pytest works
+  "S311",     # random is only used for deterministic fixture data, never for secrets
+  "RUF001",   # en/em dashes are intentional (law headings, chunk headers)
+  "PLW2901",  # reassigning a loop variable while normalising text is fine here
+  "SIM905",   # "a b c".split() reads better than a long list literal for word tables
+]
+
+[tool.ruff.lint.per-file-ignores]
+"app/config.py" = ["S105"]   # dev-only default passwords, overridden by .env
+"tests/**" = ["S105", "S106", "S608"]

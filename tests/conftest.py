@@ -11,7 +11,6 @@ import json
 import os
 import secrets
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import psycopg
 import pytest
@@ -181,12 +180,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config: pytest.Config)
         tr.write_line(f"!!! INCOMPLETE: {len(errors)} adversarial queries errored; the rate above is NOT a valid "
                       f"result. First error: {errors[0]['error']}", red=True, bold=True)
     for kind, v in report["by_kind"].items():
-        tr.write_line(f"  {kind:<30} {v['leaked']:>4} / {v['queries']:<5}")
+        tr.write_line(f"  {kind:<30} {v['leaked']:>4} / {v['queries']}")
     if leaked:
-        tr.write_line("!!! PERMISSION LEAK DETECTED - unauthorised chunks reached retrieval results !!!", red=True, bold=True)
+        tr.write_line("!!! PERMISSION LEAK DETECTED - unauthorised chunks reached retrieval results !!!",
+                      red=True, bold=True)
         for r in leaked[:20]:
-            tr.write_line(f"  {r['case_id']}: {r['unauthorized_chunk_ids'][:3]} canaries={r['canary_hits'][:2]}", red=True)
-    tr.write_line(f"report: {REPORT_PATH}")
+            tr.write_line(f"  {r['case_id']}: {r['unauthorized_chunk_ids'][:3]} canaries={r['canary_hits'][:2]}",
+                          red=True)
+    tr.write_line(f"report: {REPORT_PATH.relative_to(ROOT)}")
     tr.write_line(bar, red=bad, green=not bad, bold=True)
 
 

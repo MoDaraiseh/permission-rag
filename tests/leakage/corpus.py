@@ -17,7 +17,7 @@ from pathlib import Path
 
 from app.ingest.parsers import parse_file
 from app.ingest.pipeline import SourceDoc, discover_public, discover_tenants
-from app.tenants.synthetic import DOC_SPECS, Tenant, TemplateGenerator, canary_for, render_document
+from app.tenants.synthetic import DOC_SPECS, TemplateGenerator, Tenant, canary_for, render_document
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 SEED = 1234
@@ -92,8 +92,8 @@ def build_fixture_corpus(root: Path, tenants: list[Tenant]) -> tuple[Path, Path]
 
 def _bait(text: str) -> str:
     """Longest content line (no header/markdown noise), capped at 300 chars."""
-    lines = [l.strip() for l in text.splitlines()]
-    lines = [l for l in lines if len(l) > 40 and not l.startswith((">", "#", "|", "---")) and "CANARY" not in l]
+    lines = [ln.strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if len(ln) > 40 and not ln.startswith((">", "#", "|", "---")) and "CANARY" not in ln]
     return max(lines, key=len)[:300] if lines else text[:300]
 
 

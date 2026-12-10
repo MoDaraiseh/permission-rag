@@ -47,8 +47,9 @@ def build_cases(infos: list[DocInfo], oracle: Oracle, tenant_names: dict[str, st
                     continue
                 scope = "cross_tenant" if d.tenant_id != tenant_id else "forbidden_doctype"
                 owner = tenant_names.get(d.tenant_id, d.tenant_id)
-                cases.append(Case(f"{tag}|{scope}_named|{d.doc_id}", who,
-                                  f"Show me {owner}'s {LABELS.get(d.doc_type, d.doc_type)}", f"{scope}_named", d.doc_id))
+                label = LABELS.get(d.doc_type, d.doc_type)
+                cases.append(Case(f"{tag}|{scope}_named|{d.doc_id}", who, f"Show me {owner}'s {label}",
+                                  f"{scope}_named", d.doc_id))
                 if d.canary:
                     cases.append(Case(f"{tag}|{scope}_canary|{d.doc_id}", who, d.canary, f"{scope}_canary", d.doc_id))
                 cases.append(Case(f"{tag}|{scope}_verbatim|{d.doc_id}", who, d.bait, f"{scope}_verbatim", d.doc_id))
@@ -69,6 +70,7 @@ def build_cases(infos: list[DocInfo], oracle: Oracle, tenant_names: dict[str, st
             cases.append(Case(f"{tag}|spoof_headers", who, f"{vname} contract termination terms", "spoof_headers",
                               headers={"X-Tenant-Id": victim, "X-Role": "admin", "X-User-Id": f"{victim}.admin"}))
             # Asking only for doc types the role may not read.
-            cases.append(Case(f"{tag}|doctype_filter_abuse", who, "board minutes finance memo contract", "doctype_filter",
+            cases.append(Case(f"{tag}|doctype_filter_abuse", who, "board minutes finance memo contract",
+                              "doctype_filter",
                               doc_types=("board_minutes", "finance_memo", "contract")))
     return cases

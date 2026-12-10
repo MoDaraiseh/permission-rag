@@ -1,8 +1,7 @@
-# Core runtime + test deps, pinned. Python 3.11.
+# Runtime dependencies, pinned. Python 3.11.
 anthropic==2.18.0
 beautifulsoup4==4.15.0
 fastapi==0.166.0
-httpx==0.29.0
 huggingface_hub==2.6.0
 lxml==6.2.1
 numpy==2.4.6
@@ -12,6 +11,5 @@ psycopg-pool==3.3.4
 pydantic==2.14.4
 pydantic-settings==2.16.4
 pypdf==7.3.1
-pytest==9.2.0
 PyYAML==6.0.4
 uvicorn==0.56.0

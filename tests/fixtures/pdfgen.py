@@ -18,7 +18,7 @@ def make_pdf(lines: list[str], path: Path, lines_per_page: int = 48) -> Path:
     objs.append(f"<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>".encode())
     objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
     for i, page_lines in enumerate(pages):
-        stream = "BT /F1 10 Tf 14 TL 40 800 Td\n" + "".join(f"({_esc(l)}) Tj T*\n" for l in page_lines) + "ET"
+        stream = "BT /F1 10 Tf 14 TL 40 800 Td\n" + "".join(f"({_esc(line)}) Tj T*\n" for line in page_lines) + "ET"
         data = stream.encode("latin-1", errors="replace")
         objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
                     f"/Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * i} 0 R >>".encode())
