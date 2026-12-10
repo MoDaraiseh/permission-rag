@@ -659,8 +659,8 @@ app/
   retrieval/retriever.py     RLS + app filter + integrity check + audit
   answer/                    generators (Claude citations, extractive), router, cache, pricing, answer service
   ops/dashboard.py           static cost / latency report (runs as rag_ops)
-.claude/skills/              Claude Code skills: verify, add-leakage-attack, schema-change, add-law,
-                             run-eval, refresh-readme (see CLAUDE.md)
+.claude/skills/              maintenance checklists: verify, add-leakage-attack, schema-change,
+                             add-law, run-eval, refresh-readme (see CLAUDE.md)
 config/                      permissions.yaml, tenants.yaml, public_sources.yaml
 db/migrations/               001: schema, RLS, auth functions, audit log; 002: answer cache, metrics
 evals/                       answer eval: case builder, cases, law_cases.yaml, runner, grader, judge
