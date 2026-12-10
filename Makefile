@@ -1,6 +1,7 @@
 PY ?= .venv/bin/python
 
-.PHONY: help setup setup-embed db-up db-down bootstrap generate users ingest stats api lint test test-leakage test-live
+.PHONY: help setup setup-embed db-up db-down bootstrap generate users ingest stats api lint test test-leakage test-live \
+        eval-cases eval eval-offline
 
 help:             ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -25,10 +26,16 @@ stats:            ## chunk counts per tenant / doc type
 api:              ## run the API on :8000
 	$(PY) -m uvicorn app.main:app --port 8000
 lint:             ## ruff
-	$(PY) -m ruff check app tests
+	$(PY) -m ruff check app tests evals
 test:             ## unit + leakage tests (needs db-up; builds its own rag_test database)
 	$(PY) -m pytest
 test-leakage:     ## only the permission/leakage suite
 	$(PY) -m pytest -m leakage
 test-live:        ## leakage suite against the main DB + real corpus
 	$(PY) -m pytest -m leakage --live
+eval-cases:       ## rebuild evals/cases.jsonl + cases.md from CUAD labels and the tenant corpus
+	$(PY) -m evals.build_cases
+eval:             ## answer eval: Claude answers + Sonnet judge (paid; needs an Anthropic credential)
+	$(PY) -m evals.run
+eval-offline:     ## answer eval with the extractive generator and no judge (free, programmatic metrics)
+	$(PY) -m evals.run --generator extractive --no-judge --variant v1

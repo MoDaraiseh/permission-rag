@@ -22,3 +22,6 @@ models/
 hf_cache/
 .ruff_cache/
 .mypy_cache/
+
+# eval outputs (results, transcripts, reports, harness approval)
+.claude/hillclimb/
