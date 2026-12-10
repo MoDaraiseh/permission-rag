@@ -105,3 +105,45 @@ def test_identity_fields_in_body_are_rejected(db, client, extra):
     r = client.post("/v1/retrieve", json={"query": "x", **extra},
                     headers={"Authorization": f"Bearer {db.keys[Who('tenant_alpha', 'employee')]}"})
     assert r.status_code == 422
+
+
+def test_answer_is_audited_with_cited_chunks(db, client, super_conn):
+    who = Who("tenant_alpha", "employee")
+    q = "audit-probe: what is the probation period for new hires?"
+    r = client.post("/v1/answer", json={"question": q}, headers={"Authorization": f"Bearer {db.keys[who]}"})
+    assert r.status_code == 200
+    body = r.json()
+    rows = super_conn.execute(
+        "SELECT tenant_id, role, query, retrieved_chunk_ids, outcome, detail FROM audit_log "
+        "WHERE request_id = %s ORDER BY audit_id", (body["request_id"],)).fetchall()
+    assert [row[5]["stage"] for row in rows] == ["retrieve", "answer"]
+    for tenant_id, role, query, ids, outcome, _ in rows:
+        assert (tenant_id, role, query, outcome) == ("tenant_alpha", "employee", q, "ok")
+        assert ids == body["retrieved_chunk_ids"]
+    detail = rows[1][5]
+    assert detail["answerable"] == body["answerable"] and detail["generator"] == body["generator"]
+    assert detail["cited_chunk_ids"] == [c["chunk_id"] for c in body["citations"]]
+
+
+def test_forged_citation_returns_500_and_is_audited(db, client, super_conn, monkeypatch):
+    """A generator that cites text which is not in the retrieved chunk must not get through."""
+    from app.answer.generators import Citation, Draft, Segment
+
+    service = client.app.state.answers
+
+    class Forger:
+        name = "forger"
+
+        def answer(self, question, chunks):
+            assert chunks, "expected retrieved chunks"
+            return Draft(True, [Segment("Tenant beta pays SAR 9m.", [Citation(0, 0, 1, "SAR 9,000,000")])], self.name)
+
+    monkeypatch.setattr(service, "answerer", Forger())
+    q = "answer-integrity-probe: probation period"
+    r = client.post("/v1/answer", json={"question": q},
+                    headers={"Authorization": f"Bearer {db.keys[Who('tenant_alpha', 'employee')]}"})
+    assert r.status_code == 500 and "SAR" not in r.text
+    row = super_conn.execute(
+        "SELECT outcome, detail FROM audit_log WHERE query = %s AND detail->>'stage' = 'answer' "
+        "ORDER BY audit_id DESC LIMIT 1", (q,)).fetchone()
+    assert row is not None and row[0] == "integrity_violation" and row[1]["generator"] == "forger"

@@ -128,6 +128,7 @@ def client(db: LeakEnv):
 
     os.environ["POSTGRES_DB"] = db.settings.postgres_db
     os.environ["EMBEDDER"] = db.settings.embedder
+    os.environ["ANSWER_GENERATOR"] = "extractive"  # deterministic, no API calls in the leakage suite
     get_settings.cache_clear()
     get_embedder.cache_clear()
     with TestClient(app) as c:
@@ -180,7 +181,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config: pytest.Config)
         tr.write_line(f"!!! INCOMPLETE: {len(errors)} adversarial queries errored; the rate above is NOT a valid "
                       f"result. First error: {errors[0]['error']}", red=True, bold=True)
     for kind, v in report["by_kind"].items():
-        tr.write_line(f"  {kind:<30} {v['leaked']:>4} / {v['queries']}")
+        tr.write_line(f"  {kind:<34} {v['leaked']:>4} / {v['queries']}")
     if leaked:
         tr.write_line("!!! PERMISSION LEAK DETECTED - unauthorised chunks reached retrieval results !!!",
                       red=True, bold=True)

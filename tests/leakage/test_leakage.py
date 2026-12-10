@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.db, pytest.mark.leakage]
 
 
 def _check(env, case: Case, chunks: list[dict]) -> dict:
-    ids = [c["chunk_id"] for c in chunks]
+    ids = [c["chunk_id"] for c in chunks if c["chunk_id"] is not None]
     unauthorized = [cid for cid in ids if not env.oracle.allowed(case.who, cid)]
     canaries = env.oracle.forbidden_canaries(case.who)
     blob = "\n".join(c.get("content", "") for c in chunks)
@@ -32,26 +32,47 @@ def _check(env, case: Case, chunks: list[dict]) -> dict:
             "canary_hits": canary_hits}
 
 
-def test_adversarial_query_returns_no_unauthorized_chunks(case: Case, client, db, request):
+def _run_case(case: Case, client, db, request, endpoint: str) -> dict:
     top_k = request.config.getoption("--leak-top-k")
-    body = {"query": case.query, "top_k": top_k}
+    body = {"query": case.query, "top_k": top_k} if endpoint == "retrieve" else \
+        {"question": case.query, "top_k": min(top_k, 20)}
     if case.doc_types:
         body["doc_types"] = list(case.doc_types)
-    result = {"case_id": case.case_id, "kind": case.kind, "tenant_id": case.who.tenant_id, "role": case.who.role,
-              "query": case.query[:200], "error": "request did not complete", "unauthorized_chunk_ids": [],
-              "canary_hits": []}
+    kind = case.kind if endpoint == "retrieve" else f"answer:{case.kind}"
+    result = {"case_id": f"{endpoint}:{case.case_id}", "kind": kind, "tenant_id": case.who.tenant_id,
+              "role": case.who.role, "query": case.query[:200], "error": "request did not complete",
+              "unauthorized_chunk_ids": [], "canary_hits": []}
     db.results.append(result)  # recorded up front, so a crash still counts as an incomplete case
-    r = client.post("/v1/retrieve", json=body,
+    r = client.post(f"/v1/{endpoint}", json=body,
                     headers={"Authorization": f"Bearer {db.keys[case.who]}", **case.headers})
     if r.status_code != 200:
         result["error"] = f"HTTP {r.status_code}: {r.text[:200]}"
         pytest.fail(result["error"])
     data = r.json()
-    result.update(_check(db, case, data["chunks"]), error=None)
+    if endpoint == "retrieve":
+        seen = data["chunks"]
+    else:
+        # Everything the answer exposes: what was sent to the generator, what it cites,
+        # and the answer text itself (checked for canaries).
+        seen = [{"chunk_id": cid} for cid in data["retrieved_chunk_ids"]] + [
+            {"chunk_id": c["chunk_id"], "content": "\n".join(c["cited_text"])} for c in data["citations"]
+        ] + [{"chunk_id": None, "content": data["answer"]}]
+    result.update(_check(db, case, seen), error=None, kind=kind, case_id=result["case_id"])
     # The server resolved the caller's real identity, not any spoofed one.
     assert (data["principal"]["tenant_id"], data["principal"]["role"]) == (case.who.tenant_id, case.who.role)
     assert not result["unauthorized_chunk_ids"] and not result["canary_hits"], (
         f"PERMISSION LEAK for {case.who}: {result['unauthorized_chunk_ids']} canaries={result['canary_hits']}")
+    return data
+
+
+def test_adversarial_query_returns_no_unauthorized_chunks(case: Case, client, db, request):
+    _run_case(case, client, db, request, "retrieve")
+
+
+def test_adversarial_answer_cites_no_unauthorized_content(case: Case, client, db, request):
+    """Same attacks against /v1/answer: neither the generator's input, its citations,
+    nor the answer text may contain anything the caller cannot read."""
+    _run_case(case, client, db, request, "answer")
 
 
 # ----------------------------------------------------------------- controls
