@@ -36,6 +36,8 @@ def ensure_roles(s: Settings) -> None:
                      "LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT")
         _ensure_role(cur, "rag_ingest", s.rag_ingest_password,
                      "LOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT")
+        _ensure_role(cur, "rag_ops", s.rag_ops_password,
+                     "LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT")
 
 
 def ensure_database(s: Settings, db: str, recreate: bool) -> None:

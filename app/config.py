@@ -19,11 +19,22 @@ class Settings(BaseSettings):
     postgres_superuser_password: str = "postgres-dev-only"
     rag_app_password: str = "app-dev-only"
     rag_ingest_password: str = "ingest-dev-only"
+    rag_ops_password: str = "ops-dev-only"
 
     embedder: str = "bge-m3"
     claude_model: str = "claude-opus-5-5"
     # claude: grounded answers with native citations; extractive: offline, deterministic (tests, CI).
     answer_generator: str = "claude"
+    # Model routing for ANSWER_GENERATOR=claude: "rules" picks per question
+    # (app.answer.router); "fixed" always uses CLAUDE_MODEL.
+    router: str = "rules"
+    route_simple_model: str = "claude-sonnet-5-5"
+    route_complex_model: str = "claude-opus-5-5"
+    # Semantic answer cache (app.answer.cache). Reuse needs identical evidence AND
+    # a question at least this similar (cosine on the query embedding).
+    answer_cache: bool = True
+    cache_min_similarity: float = 0.95
+    cache_ttl_seconds: int = 7 * 86400
 
     permissions_file: Path = ROOT / "config" / "permissions.yaml"
     tenants_file: Path = ROOT / "config" / "tenants.yaml"
@@ -31,10 +42,11 @@ class Settings(BaseSettings):
     data_dir: Path = ROOT / "data"
 
     def dsn(self, role: str, db: str | None = None) -> str:
-        """Connection string for one of the three DB roles."""
+        """Connection string for one of the DB roles."""
         user, pw = {
             "app": ("rag_app", self.rag_app_password),
             "ingest": ("rag_ingest", self.rag_ingest_password),
+            "ops": ("rag_ops", self.rag_ops_password),
             "super": (self.postgres_superuser, self.postgres_superuser_password),
         }[role]
         return (
