@@ -2,7 +2,8 @@
 (tenant, role) user, then grade it.
 
     python -m evals.run --approve-harness          # once, after you have reviewed the harness
-    python -m evals.run                            # Claude answers + Sonnet judge (paid)
+    python -m evals.run                            # Claude answers (all Opus) + Sonnet judge (paid)
+    python -m evals.run --router rules --variant v2   # same, with Sonnet/Opus routing
     python -m evals.run --generator extractive --no-judge --variant v1   # offline, free
     python -m evals.run --selftest                 # judge sanity check (4 paid judge calls)
 
@@ -128,9 +129,10 @@ class Runner:
             cls = "integrity_violation" if r.status_code == 500 else "serving"
             return self.error(case, rep, cls, f"HTTP {r.status_code}: {r.text[:300]}")
         resp = r.json()
-        if self.args.generator == "claude" and resp["model"] != self.args.model:
-            return self.error(case, rep, "served_model_mismatch",
-                              f"asked for {self.args.model}, served by {resp['model']}",
+        asked = resp["route"]["model"]
+        # A model was called (abstentions without evidence make no call) but another one answered.
+        if self.args.generator == "claude" and resp["model"] is not None and resp["model"] != asked:
+            return self.error(case, rep, "served_model_mismatch", f"asked for {asked}, served by {resp['model']}",
                               model=resp["model"], usage=resp["usage"])
         grade = programmatic(case, resp, gold, markers, self.matrix)
         explanation, judge_model, judge_usage = {}, None, {}
@@ -161,7 +163,9 @@ class Runner:
             "meta": {"tenant_id": case["tenant_id"], "role": case["role"], "expected_answerable": case["answerable"],
                      "answerable": resp["answerable"], "abstain_reason": resp["abstain_reason"],
                      "cited": [c["chunk_id"] for c in resp["citations"]], "gold_resolved": gold.resolved,
-                     "request_id": resp["request_id"], "generator": resp["generator"]},
+                     "request_id": resp["request_id"], "generator": resp["generator"],
+                     "route_rule": resp["route"]["rule"], "route_tier": resp["route"]["tier"],
+                     "route_model": asked, "cache_hit": resp["cache_hit"]},
         }
         trace = [
             {"role": "system", "content": self.system_prompt},
@@ -204,6 +208,21 @@ def summarize(variant: str) -> None:
         lat = sorted(r["latency_s"] for r in rows)
         print(f"  latency p50 {lat[len(lat) // 2]:.1f}s  p95 {lat[min(len(lat) - 1, int(0.95 * len(lat)))]:.1f}s  "
               f"measured cost ${sum(r['cost_usd'] for r in rows):.4f}")
+    by_route: dict[str, list[dict]] = {}
+    for r in rows:
+        by_route.setdefault(f"{r['meta'].get('route_model')} ({r['meta'].get('route_rule')})", []).append(r)
+    if len(by_route) > 1 or any(r["meta"].get("route_rule") not in (None, "fixed", "default") for r in rows):
+        print("  by route:")
+        for name, rs in sorted(by_route.items()):
+            vals = [r["grade"]["correct"] for r in rs if "correct" in r["grade"]]
+            lat = sorted(r["latency_s"] for r in rs)
+            corr = (f"correct {100 * sum(vals) / len(vals):5.1f}% ({int(sum(vals))}/{len(vals)})"
+                    if vals else "correct -")
+            print(f"    {name:<44} n={len(rs):<3} {corr}  p95 {lat[min(len(lat) - 1, int(0.95 * len(lat)))]:.1f}s"
+                  f"  cost ${sum(r['cost_usd'] for r in rs):.4f}")
+    hits = sum(bool(r["meta"].get("cache_hit")) for r in rows)
+    if hits:
+        print(f"  answer-cache hits: {hits}/{len(rows)} (their latency and cost are not model calls)")
     for e in open_errors[:5]:
         print(f"  ! {e['prompt_id']} rep{e['rep']}: {e['class']}: {e['detail'][:120]}")
 
@@ -235,7 +254,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--variant", default="baseline")
     ap.add_argument("--generator", choices=["claude", "extractive"], default="claude")
-    ap.add_argument("--model", default="claude-opus-5-5", help="answer model (claude generator)")
+    ap.add_argument("--model", default="claude-opus-5-5", help="answer model with --router fixed")
+    ap.add_argument("--router", choices=["fixed", "rules"], default="fixed",
+                    help="fixed: every answer uses --model; rules: Sonnet/Opus per question (app.answer.router)")
+    ap.add_argument("--cache", action="store_true",
+                    help="keep the semantic answer cache on (off by default so every rep is a fresh generation)")
     ap.add_argument("--judge-model", default="claude-sonnet-5-5")
     ap.add_argument("--no-judge", action="store_true", help="programmatic metrics only (no paid judge calls)")
     ap.add_argument("--reps", type=int, default=1)
@@ -264,6 +287,8 @@ def main() -> int:
 
     os.environ["ANSWER_GENERATOR"] = args.generator
     os.environ["CLAUDE_MODEL"] = args.model
+    os.environ["ROUTER"] = args.router
+    os.environ["ANSWER_CACHE"] = "true" if args.cache else "false"
     import psycopg
     from fastapi.testclient import TestClient
 
@@ -299,8 +324,10 @@ def main() -> int:
     todo = [(c, rep) for c in cases for rep in range(args.reps)
             if (c["id"], rep) not in done_keys(out / "results.jsonl")]
     system = SYSTEM_PROMPT if args.generator == "claude" else "extractive-v1: deterministic sentence selection"
-    print(f"{args.variant}: {len(todo)} case-reps to run ({args.generator}"
-          f"{' ' + args.model if args.generator == 'claude' else ''}, judge="
+    route = (f" router=rules ({s.route_simple_model} / {s.route_complex_model})" if args.router == "rules"
+             else f" {args.model}") if args.generator == "claude" else ""
+    print(f"{args.variant}: {len(todo)} case-reps to run ({args.generator}{route}, "
+          f"cache={'on' if args.cache else 'off'}, judge="
           f"{'none' if judge is None else args.judge_model}, concurrency {args.concurrency})")
     t_start = time.monotonic()
     with TestClient(app) as client:

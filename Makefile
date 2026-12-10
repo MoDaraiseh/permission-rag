@@ -1,7 +1,7 @@
 PY ?= .venv/bin/python
 
 .PHONY: help setup setup-embed db-up db-down bootstrap generate users ingest stats api lint test test-leakage test-live \
-        eval-cases eval eval-offline dashboard
+        eval-cases eval eval-routed eval-offline dashboard
 
 help:             ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -35,8 +35,10 @@ test-live:        ## leakage suite against the main DB + real corpus
 	$(PY) -m pytest -m leakage --live
 eval-cases:       ## rebuild evals/cases.jsonl + cases.md from CUAD labels and the tenant corpus
 	$(PY) -m evals.build_cases
-eval:             ## answer eval: Claude answers + Sonnet judge (paid; needs an Anthropic credential)
+eval:             ## answer eval: Claude answers (all Opus) + Sonnet judge (paid; needs an Anthropic credential)
 	$(PY) -m evals.run
+eval-routed:      ## same eval with rule-based Sonnet/Opus routing, as variant v2 (paid)
+	$(PY) -m evals.run --router rules --variant v2
 eval-offline:     ## answer eval with the extractive generator and no judge (free, programmatic metrics)
 	$(PY) -m evals.run --generator extractive --no-judge --variant v1
 dashboard:        ## cost / latency report from request_metrics (as rag_ops) -> reports/dashboard.html
