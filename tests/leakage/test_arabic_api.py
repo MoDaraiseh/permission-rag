@@ -47,3 +47,13 @@ def test_arabic_abstention_is_in_arabic(db, client):
 def test_english_question_still_gets_english(db, client):
     a = _ask(client, db.keys[Who("tenant_alpha", "employee")], "What is the probation period for new hires?")
     assert a["lang"] == "en"
+
+
+def test_law_gold_resolves_to_the_article_in_both_languages(db, super_conn):
+    if db.live:
+        pytest.skip("checks the fixture laws")
+    from evals.grading import resolve_gold
+    gold = resolve_gold(super_conn, {"gold": {"law_id": "labor-law", "article_no": "2"}})
+    assert gold.resolved
+    assert {cid.split("#")[0] for cid in gold.chunk_ids} == {"public:law:labor-law-ar", "public:law:labor-law-en"}
+    assert not resolve_gold(super_conn, {"gold": {"law_id": "labor-law", "article_no": "999"}}).resolved

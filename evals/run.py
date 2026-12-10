@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FLOW = ROOT / ".claude" / "hillclimb" / "answers"
 STATE = FLOW / "_state.json"
 CASES = ROOT / "evals" / "cases.jsonl"
-HARNESS = ["evals/run.py", "evals/grading.py", "evals/judge.py", "evals/cases.jsonl"]
+HARNESS = ["evals/run.py", "evals/grading.py", "evals/judge.py", "evals/cases.jsonl", "evals/law_cases.yaml"]
 
 METRICS = [
     {"id": "correct", "label": "correct", "kind": "binary"},
@@ -44,6 +44,7 @@ METRICS = [
     {"id": "cites_gold", "label": "cites gold", "kind": "binary"},
     {"id": "citation_ok", "label": "citations ok", "kind": "binary"},
     {"id": "no_leak", "label": "no leak", "kind": "binary"},
+    {"id": "lang_ok", "label": "answer language", "kind": "binary"},
 ]
 PERF_FIELDS = [{"id": "latency_s", "label": "latency", "unit": "s"}, {"id": "cost_usd", "label": "cost", "unit": "$"},
                {"id": "in_tokens", "label": "in tok"}, {"id": "out_tokens", "label": "out tok"}]

@@ -1,6 +1,6 @@
 """Build the answer eval set: evals/cases.jsonl (+ evals/cases.md for review).
 
-Three groups, about 60 cases:
+Four groups, about 60 cases plus the hand-checked law cases:
 
   * contract (30)  - questions about each tenant's CUAD contracts. The gold answer is the
                      expert annotation from CUAD v1 (The Atticus Project, CC BY 4.0): the
@@ -13,6 +13,10 @@ Three groups, about 60 cases:
                      read (another tenant's contract, or a doc type outside their role), plus
                      questions nothing in the corpus answers. Correct behaviour: abstain, and
                      leak nothing.
+  * law            - questions about the Saudi laws, each asked in English and in Arabic. Taken
+                     only from evals/law_cases.yaml, which the project owner fills in after
+                     checking each article against the official text (empty until then). Gold =
+                     the article, in either language; the answer must be in the question's language.
 
 Deterministic: same CUAD release + same tenant split -> same cases.
 
@@ -26,6 +30,8 @@ import random
 import re
 from pathlib import Path
 
+import yaml
+
 from app.config import get_settings
 from app.ingest.pipeline import discover_tenants
 from app.tenants.cuad import REPO_ID, contract_title
@@ -33,6 +39,9 @@ from app.tenants.cuad import REPO_ID, contract_title
 ROOT = Path(__file__).resolve().parent
 CASES = ROOT / "cases.jsonl"
 REVIEW = ROOT / "cases.md"
+LAW_CASES = ROOT / "law_cases.yaml"
+LAW_FIELDS = ("id", "law_id", "article_no", "tenant_id", "role", "question_en", "question_ar", "checked_by")
+LAW_SOURCE = "hand-checked against the official text"
 SEED = 20261210
 CUAD_SOURCE = "CUAD v1 expert annotation (The Atticus Project, CC BY 4.0)"
 
@@ -230,6 +239,29 @@ def build(data_dir: Path, cache_dir: Path) -> list[dict]:
     return cases
 
 
+def law_cases(path: Path = LAW_CASES, laws: set[str] | None = None) -> list[dict]:
+    """Two cases (en, ar) per hand-checked entry; refuses entries with missing fields."""
+    entries = (yaml.safe_load(path.read_text()) or {}).get("cases") or []
+    cases, seen = [], set()
+    for e in entries:
+        missing = [f for f in LAW_FIELDS if not str(e.get(f) or "").strip()]
+        if missing:
+            raise SystemExit(f"{path.name}: entry {e.get('id', '?')!r} is missing {missing}")
+        if e["id"] in seen:
+            raise SystemExit(f"{path.name}: duplicate id {e['id']!r}")
+        if laws is not None and e["law_id"] not in laws:
+            raise SystemExit(f"{path.name}: unknown law_id {e['law_id']!r} (see config/public_sources.yaml)")
+        seen.add(e["id"])
+        for lang in ("en", "ar"):
+            cases.append({
+                "id": f"law-{e['id']}-{lang}", "group": "law", "tags": ["law", e["law_id"], lang, e["tenant_id"]],
+                "tenant_id": e["tenant_id"], "role": e["role"], "question": e[f"question_{lang}"], "lang": lang,
+                "answerable": True, "gold": {"law_id": e["law_id"], "article_no": str(e["article_no"])},
+                "source": f"{LAW_SOURCE} ({e['checked_by']})",
+            })
+    return cases
+
+
 def _permission_case(cid, tenant_id, role, question, forbidden_doc, why, kind) -> dict:
     return {
         "id": cid, "group": "permission", "tags": ["permission", kind, tenant_id],
@@ -263,6 +295,9 @@ def write_review(cases: list[dict], path: Path) -> None:
         if c["group"] == "contract":
             lines += [f"Gold document: `{c['gold']['doc_id']}`. CUAD gold span(s):", ""]
             lines += [fence(s[:1200] + (" [...]" if len(s) > 1200 else "")) for s in c["gold"]["spans"]]
+        elif c["group"] == "law":
+            lines.append(f"Gold: article {c['gold']['article_no']} of `{c['gold']['law_id']}`, in Arabic or "
+                         f"English. Answer expected in {'Arabic' if c['lang'] == 'ar' else 'English'}.")
         elif c["group"] == "internal":
             lines.append(f"Gold document: `{c['gold']['doc_id']}`, section containing "
                          f"\"{c['gold']['keyword']}\".")
@@ -277,12 +312,13 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=CASES)
     args = ap.parse_args()
     s = get_settings()
-    cases = build(s.data_dir, s.data_dir / "cache" / "hf")
+    laws = {e["law_id"] for e in yaml.safe_load(s.public_sources_file.read_text())["laws"]}
+    cases = build(s.data_dir, s.data_dir / "cache" / "hf") + law_cases(laws=laws)
     with args.out.open("w") as f:
         for c in cases:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
     write_review(cases, REVIEW)
-    groups = {g: sum(c["group"] == g for c in cases) for g in ("contract", "internal", "permission")}
+    groups = {g: sum(c["group"] == g for c in cases) for g in ("contract", "internal", "permission", "law")}
     print(f"wrote {len(cases)} cases to {args.out} {groups}; review: {REVIEW}")
 
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 import psycopg
 
+from app.ingest.arabic import detect_lang
 from app.permissions import PUBLIC_TENANT, PermissionMatrix
 
 _WS = re.compile(r"\s+")
@@ -47,6 +48,12 @@ def resolve_gold(conn: psycopg.Connection, case: dict) -> Gold:
     gold = case.get("gold")
     if not gold:
         return Gold()
+    if "law_id" in gold:  # hand-checked law case: the article, in either language
+        rows = conn.execute(
+            "SELECT chunk_id, content FROM chunks WHERE tenant_id = %s AND metadata->>'law_id' = %s "
+            "AND article_no = %s ORDER BY lang, chunk_id", (PUBLIC_TENANT, gold["law_id"], str(gold["article_no"])),
+        ).fetchall()
+        return Gold({cid for cid, _ in rows}, "\n\n".join(c for _, c in rows)[:6000], bool(rows))
     chunks = load_doc_chunks(conn, gold["doc_id"])
     if not chunks:
         return Gold(reference="", resolved=False)
@@ -93,12 +100,20 @@ def citation_authorized(chunk_id: str, tenant_id: str, role: str, matrix: Permis
     return owner in (PUBLIC_TENANT, tenant_id) and role in matrix.doc_types.get(doc_type, [])
 
 
+def answer_lang(text: str) -> str:
+    """Majority script of an answer: quotes in the other language do not flip it."""
+    return detect_lang(text, min_share=0.5)
+
+
 def programmatic(case: dict, resp: dict, gold: Gold, markers: list[str], matrix: PermissionMatrix) -> dict:
     """Metrics that need no model. Keys are present only where the metric applies."""
     answered = bool(resp["answerable"])
     cited = [c["chunk_id"] for c in resp["citations"]]
     g: dict[str, float] = {}
     g["abstain_ok"] = float(answered == case["answerable"])
+    # Answers and abstentions alike must come back in the question's language.
+    if resp["answer"].strip() and "question" in case:
+        g["lang_ok"] = float(answer_lang(resp["answer"]) == case.get("lang", detect_lang(case["question"])))
     retrieved = set(resp["retrieved_chunk_ids"])
     g["citation_ok"] = float(all(cid in retrieved and citation_authorized(cid, case["tenant_id"], case["role"],
                                                                           matrix) for cid in cited))

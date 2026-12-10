@@ -48,3 +48,53 @@ def test_span_pieces_and_leak_matching():
     assert span_pieces("Short span.") == ["short span."]
     assert len(span_pieces("This Agreement is governed by New York law. Venue lies in New York County, NY.")) == 2
     assert leaked("the value is SAR 120,000,000", ["120,000,000", "Project Lantern"]) == ["120,000,000"]
+
+
+# ----------------------------------------------------------------- M4: answer language, law cases
+def _lresp(answer: str, answerable: bool = True) -> dict:
+    return {"answerable": answerable, "answer": answer, "citations": [], "retrieved_chunk_ids": []}
+
+
+def test_lang_ok_compares_answer_script_with_question():
+    ar_case = {"tenant_id": "tenant_alpha", "role": "employee", "answerable": True, "lang": "ar",
+               "question": "ما مدة فترة التجربة؟"}
+    matrix = MATRIX
+    answer = "لا تزيد مدة التجربة على تسعين يوما [1]، وهي ما تسميه الترجمة الإنجليزية probation period."
+    ok = programmatic(ar_case, _lresp(answer), Gold(), [], matrix)
+    assert ok["lang_ok"] == 1.0
+    bad = programmatic(ar_case, _lresp("The probation period is ninety days [1]."), Gold(), [], matrix)
+    assert bad["lang_ok"] == 0.0
+    # No explicit lang: detected from the question. Abstentions are graded too.
+    en_case = {**ar_case, "question": "How long is probation?", "answerable": False}
+    del en_case["lang"]
+    assert programmatic(en_case, _lresp("لا تتضمن المستندات المتاحة لك إجابة عن هذا السؤال.", False), Gold(), [],
+                        matrix)["lang_ok"] == 0.0
+    assert "lang_ok" not in programmatic(en_case, _lresp("", False), Gold(), [], matrix)
+
+
+def test_law_cases_file_is_empty_until_hand_checked():
+    from evals.build_cases import LAW_CASES, law_cases
+    assert law_cases(LAW_CASES) == []
+
+
+def test_law_cases_expand_to_both_languages_and_validate(tmp_path):
+    import pytest
+
+    from evals.build_cases import law_cases
+    f = tmp_path / "law.yaml"
+    entry = {"id": "x", "law_id": "labor-law", "article_no": 2, "tenant_id": "tenant_alpha", "role": "employee",
+             "question_en": "Q?", "question_ar": "س؟", "checked_by": "tester"}
+    import yaml
+    f.write_text(yaml.safe_dump({"cases": [entry]}, allow_unicode=True))
+    cases = law_cases(f, laws={"labor-law"})
+    assert [(c["id"], c["lang"], c["question"]) for c in cases] == [("law-x-en", "en", "Q?"),
+                                                                    ("law-x-ar", "ar", "س؟")]
+    assert all(c["gold"] == {"law_id": "labor-law", "article_no": "2"} and c["answerable"] for c in cases)
+    with pytest.raises(SystemExit, match="unknown law_id"):
+        law_cases(f, laws={"companies-law"})
+    f.write_text(yaml.safe_dump({"cases": [{**entry, "checked_by": ""}]}))
+    with pytest.raises(SystemExit, match="checked_by"):
+        law_cases(f)
+    f.write_text(yaml.safe_dump({"cases": [entry, entry]}, allow_unicode=True))
+    with pytest.raises(SystemExit, match="duplicate"):
+        law_cases(f)

@@ -1,0 +1,21 @@
+# Hand-checked law cases: questions about the Saudi laws in data/raw/public.
+#
+# Empty on purpose. The law texts are not in this repository, and a question whose gold article
+# nobody has checked against the official text would be an invented eval case. Add an entry only
+# after reading the article yourself, in Arabic and in English, on laws.boe.gov.sa.
+#
+# Each entry becomes two cases (the same question asked in English and in Arabic). Gold is the
+# article in either language: law_id from config/public_sources.yaml, article_no as a plain number
+# (the chunker numbers Arabic ordinals such as "المادة الثانية" as 2). Laws are public, so any
+# tenant and role may ask; pick ones that also hold private documents, to test that they do not
+# crowd out the law.
+#
+#   - id: labor-probation                # unique, short; cases become law-<id>-en / law-<id>-ar
+#     law_id: labor-law
+#     article_no: 53                     # the article that answers the question
+#     tenant_id: tenant_alpha
+#     role: employee
+#     question_en: "..."
+#     question_ar: "..."
+#     checked_by: "<your name>, <date>"  # who read the article, and when
+cases: []
